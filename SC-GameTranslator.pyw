@@ -2670,7 +2670,7 @@ def download_whisper_model(ent, log=print):
             continue
         log("下载识别模型文件 %s …" % name)
         _download_file("https://hf-mirror.com/%s/resolve/main/%s" % (repo, name),
-                       dst, log, timeout=300)
+                       dst, log, timeout=60)
     # 词表必须有（CT2 加载 Whisper 时要它），vocabulary.txt 没有就试 vocabulary.json
     vocab_ok = False
     for name in ("vocabulary.txt", "vocabulary.json"):
@@ -2680,7 +2680,7 @@ def download_whisper_model(ent, log=print):
             break
         try:
             _download_file("https://hf-mirror.com/%s/resolve/main/%s" % (repo, name),
-                           dst, log, timeout=180)
+                           dst, log, timeout=60)
             if os.path.getsize(dst) >= 512:
                 vocab_ok = True
                 break
@@ -2696,7 +2696,7 @@ def download_whisper_model(ent, log=print):
     if not (os.path.isfile(dst) and os.path.getsize(dst) > 0):
         try:
             _download_file("https://hf-mirror.com/%s/resolve/main/%s"
-                           % (repo, "preprocessor_config.json"), dst, log, timeout=180)
+                           % (repo, "preprocessor_config.json"), dst, log, timeout=60)
         except DownloadCancelled:
             raise
         except Exception as e:
@@ -2735,21 +2735,8 @@ def ensure_model(size, log=print):
             continue
         url = "https://hf-mirror.com/%s/resolve/main/%s" % (repo, name)
         log("下载模型文件 %s …" % name)
-        tmp = dst + ".part"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
-            total = int(r.headers.get("Content-Length") or 0)
-            done = 0
-            while True:
-                chunk = r.read(1024 * 256)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if total and done % (1024 * 1024 * 4) < 1024 * 256:
-                    log("  %.0f%%" % (done * 100.0 / total))
-        os.replace(tmp, dst)
-        log("完成 %s (%d KB)" % (name, os.path.getsize(dst) // 1024))
+        # 走统一的下载函数：可取消、带测速、超时换源、失败清 .part
+        _download_file(url, dst, log, timeout=60)
     return target
 
 
@@ -2774,21 +2761,8 @@ def ensure_nllb(log=print):
             continue
         url = "https://hf-mirror.com/%s/resolve/main/%s" % (NLLB_REPO, name)
         log("下载多语种翻译模型 %s …" % name)
-        tmp = dst + ".part"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
-            total = int(r.headers.get("Content-Length") or 0)
-            done = 0
-            while True:
-                chunk = r.read(1024 * 512)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if total and done % (1024 * 1024 * 32) < 1024 * 512:
-                    log("  %.0f%%" % (done * 100.0 / total))
-        os.replace(tmp, dst)
-        log("完成 %s (%.1f MB)" % (name, os.path.getsize(dst) / 1048576))
+        # 走统一的下载函数：可取消、带测速、超时换源、失败清 .part
+        _download_file(url, dst, log, timeout=60)
     return target
 
 
@@ -2872,7 +2846,7 @@ def ensure_hymt3(log=print):
         for url in HYMT3_SOURCES:
             try:
                 log("首次使用混元MT3，正在下载模型（约 1.35GB，只需一次）…")
-                _download_file(url, p, log, timeout=120)
+                _download_file(url, p, log, timeout=60)
                 log("混元MT3 模型下载完成（%.2f GB）" % (os.path.getsize(p) / 1073741824))
                 return p
             except DownloadCancelled:
@@ -2909,7 +2883,7 @@ def ensure_qwen_asr(key, log=print):
         for url in (QWEN_ASR_SOURCE % (repo, name), QWEN_ASR_MIRROR % (repo, name)):
             try:
                 log("下载 Qwen3-ASR 文件 %s …" % name)
-                _download_file(url, dst, log, timeout=180)
+                _download_file(url, dst, log, timeout=60)
                 ok = True
                 break
             except DownloadCancelled:
@@ -2942,7 +2916,7 @@ def ensure_langid(log=print):
             continue
         log("首次使用语种识别，正在下载 %s（约 83MB，只下一次）…" % name)
         url = "https://hf-mirror.com/%s/resolve/main/%s" % (LID_REPO, name)
-        _download_file(url, dst, log, timeout=180)
+        _download_file(url, dst, log, timeout=60)
     return target
 
 
@@ -3054,7 +3028,7 @@ def ensure_llama_backend(backend="cpu", log=print):
             zp = os.path.join(d, name)
             try:
                 log("下载 %s（约 %d MB）…" % (label, mb))
-                _download_file(url, zp, log, timeout=300)
+                _download_file(url, zp, log, timeout=60)
                 log("解压 %s …" % name)
                 with zipfile.ZipFile(zp) as z:
                     z.extractall(d)
@@ -4707,7 +4681,7 @@ def download_gguf_model(ent, log=print):
     target = ent.get("path") or os.path.join(MODELS_DIR, "custom-mt", ent["id"] + ".gguf")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     log("下载自定义翻译模型 %s …" % (ent.get("name") or ent["id"]))
-    _download_file(url, target, log, timeout=300)
+    _download_file(url, target, log, timeout=60)
     if not (os.path.isfile(target) and os.path.getsize(target) > 1024 * 1024):
         raise RuntimeError("下载的文件不像 GGUF 模型：%s" % target)
     return target
