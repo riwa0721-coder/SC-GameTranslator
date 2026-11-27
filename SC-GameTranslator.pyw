@@ -17,6 +17,7 @@
     python SC-GameTranslator.pyw --selftest        # 引擎与音频通道自检
     python SC-GameTranslator.pyw --selftest-hymt3  # 混元MT3 本地翻译自检
     python SC-GameTranslator.pyw --selftest-models # 模型清单/占用/翻译方式自检
+    python SC-GameTranslator.pyw --selftest-i18n   # 界面语言包自检（覆盖率/占位符）
     python SC-GameTranslator.pyw --selftest-gpu    # 显卡/算力自检（CPU vs 显卡实测）
     python SC-GameTranslator.pyw --install-gpu-runtime  # 下载显卡运行库（约 715MB）
     python SC-GameTranslator.pyw --selftest-lid 1.wav 2.wav   # 语种识别自检
@@ -24,15 +25,21 @@
     python SC-GameTranslator.pyw --selftest-cloud-asr 1.wav   # 云端识别自检
     python SC-GameTranslator.pyw --selftest-gui    # 界面自检
 
+界面语言：
+    默认跟随 Windows 显示语言，可在「设置… → 界面」里手动指定（保存后界面立即重建）。
+    翻译表是 locales/<语言代码>.json，缺条目自动回退英文、再回退中文；
+    自检命令：--selftest-i18n；走查工具：tools/i18n/gui_audit.py <语言代码> --shots
+    调试时可用环境变量 SC_UI_LANG=de 强制某个语言，不动 config.json。
+
 算力：
     主界面「运算方式」可选 自动 / 仅 CPU / 仅显卡 / CPU+显卡同时；
     「设置… → 工具」里的「算力分配…」能细化到每个阶段（识别/翻译/语种识别）用哪，并调节显存上限、
     显存预占用、给游戏留的显存、CPU 线程、内存上限/预占用。
 """
 
-# 版本信息：发布脚本（tools/release/New-Release.ps1）会校验这里的版本号与发布标签一致
+# 版本信息：发布新版本时同步更新这里的版本号
 APP_NAME = "SC-GameTranslator"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 import json
 import hashlib
@@ -132,10 +139,10 @@ def _fmt_speed(bytes_per_sec):
 def _fmt_remain(secs):
     secs = int(max(0, secs))
     if secs >= 3600:
-        return "%d 小时 %d 分" % (secs // 3600, (secs % 3600) // 60)
+        return tr_text("%d 小时 %d 分") % (secs // 3600, (secs % 3600) // 60)
     if secs >= 60:
-        return "%d 分 %d 秒" % (secs // 60, secs % 60)
-    return "%d 秒" % secs
+        return tr_text("%d 分 %d 秒") % (secs // 60, secs % 60)
+    return tr_text("%d 秒") % secs
 
 MODEL_REPOS = {
     "tiny.en": "Systran/faster-whisper-tiny.en",
@@ -195,8 +202,36 @@ COMPUTE_MODE_LABELS = {
     "hybrid": "CPU + 显卡 同时",
 }
 COMPUTE_MODE_BY_LABEL = dict((v, k) for k, v in COMPUTE_MODE_LABELS.items())
+# 主界面状态行用的短名（完整标签太长，一行放不下）
+COMPUTE_MODE_SHORT = {"auto": "自动", "cpu": "仅 CPU", "gpu": "仅显卡",
+                      "hybrid": "CPU + 显卡"}
 DEVICE_LABELS = {"auto": "跟随运算方式", "cpu": "CPU", "gpu": "显卡"}
 DEVICE_BY_LABEL = dict((v, k) for k, v in DEVICE_LABELS.items())
+
+
+# 下面几个 *_label / *_from_label 是给下拉框用的：显示名跟着界面语言，
+# 但写回配置的永远是稳定代码，不受语言影响。
+def compute_mode_label(mode):
+    return tr_text(COMPUTE_MODE_LABELS.get(mode, mode))
+
+
+def compute_mode_from_label(label):
+    for mode in COMPUTE_MODES:
+        if tr_text(COMPUTE_MODE_LABELS[mode]) == label:
+            return mode
+    return COMPUTE_MODE_BY_LABEL.get(label, "auto")
+
+
+def device_label(code):
+    return tr_text(DEVICE_LABELS.get(code, code))
+
+
+def device_from_label(label):
+    for code in DEVICE_LABELS:
+        if tr_text(DEVICE_LABELS[code]) == label:
+            return code
+    return DEVICE_BY_LABEL.get(label, "auto")
+
 COMPUTE_STAGES = (("asr", "语音识别"), ("mt", "翻译"), ("lid", "语种识别"))
 
 COMPUTE_DEFAULTS = {
@@ -422,6 +457,7 @@ def nllb_code(code):
 DEFAULT_CONFIG = {
     "device_id": "",
     "device_name": "",
+    "ui_lang": "auto",            # 界面语言：auto = 跟随系统；其它值见 UI_LANGUAGES
     "model_size": "base",
     "src_lang": "auto",           # auto = AI 自动检测语种
     "target_lang": "zh",          # 译文语言
@@ -452,7 +488,8 @@ DEFAULT_CONFIG = {
     "overlay_y": 640,
     "overlay_w": 900,
     "overlay_h": 260,
-    "overlay_alpha": 0.92,       # 底板透明度（真 alpha，0 = 完全不要底板）
+    "overlay_alpha": 0.92,       # 底板透明度（真 alpha；0 会让滚轮事件穿透到游戏，
+                                 # 设置里因此标了「不建议为 0」）
     "text_alpha": 1.0,           # 字幕文字透明度（真 alpha，1.0 = 实心不透明）
     "history_limit": 500,
     "font_size": 20,
@@ -472,6 +509,640 @@ DEFAULT_CONFIG = {
     "hotkeys": {"listen": "Alt+T", "hide": "Alt+H", "lock": "Alt+L",
                 "ocr": "Ctrl+F12", "ocr_pick": "Ctrl+Shift+F12"},
 }
+
+
+# ---------------------------------------------------------------- 界面多语言（i18n）
+#
+# 设计：界面文案以「中文原文」为键。代码里照常写 tk.Label(text="开始监听")：
+# 控件创建 / configure、日志输出、弹窗在显示前统一过一遍 tr_text()，
+#   1) 先在 locales/<语言代码>.json 里查整句译文；
+#   2) 查不到就按「格式模板」匹配（"已安装 · %s" 这类带占位符的整句），
+#      译文可以自由换语序，占位符按出现顺序回填；
+#   3) 再查不到回退英文；最后回退中文原文。
+# 好处：语言包先交一半也能用（缺的条目显示英文/中文，不会空白或崩），
+# 补一条文案只要在 JSON 里加一行，不用动代码。
+#
+# 语言包格式（UTF-8 JSON）：
+#   {"_meta": {"code": "de", "name": "Deutsch", "source": "zh-CN"},
+#    "strings": {"开始监听": "Zuhören starten", "已安装 · %s": "Installiert · %s"}}
+# 占位符数量对不上的条目会在加载时丢弃（避免 % 格式化直接抛异常）。
+
+LOCALES_DIR = os.path.join(BASE, "locales")
+UI_LANG_AUTO = "auto"
+
+# 支持的界面语言（代码, 自称）。下拉框直接显示自称，跟当前界面语言无关。
+UI_LANGUAGES = (
+    ("zh-CN", "简体中文"),
+    ("zh-TW", "繁體中文"),
+    ("en", "English"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("es", "Español"),
+    ("pt-BR", "Português (Brasil)"),
+    ("fr", "Français"),
+    ("de", "Deutsch"),
+    ("it", "Italiano"),
+    ("ru", "Русский"),
+    ("uk", "Українська"),
+    ("pl", "Polski"),
+    ("cs", "Čeština"),
+    ("sk", "Slovenčina"),
+    ("hu", "Magyar"),
+    ("ro", "Română"),
+    ("tr", "Türkçe"),
+    ("el", "Ελληνικά"),
+    ("nl", "Nederlands"),
+    ("sv", "Svenska"),
+    ("da", "Dansk"),
+    ("fi", "Suomi"),
+    ("nb", "Norsk bokmål"),
+    ("vi", "Tiếng Việt"),
+    ("th", "ไทย"),
+    ("id", "Bahasa Indonesia"),
+    ("ms", "Bahasa Melayu"),
+    ("fil", "Filipino"),
+    ("hi", "हिन्दी"),
+    ("bn", "বাংলা"),
+    ("ta", "தமிழ்"),
+    ("ar", "العربية"),
+    ("fa", "فارسی"),
+    ("he", "עברית"),
+)
+UI_LANG_CODES = tuple(c for c, _n in UI_LANGUAGES)
+UI_LANG_RTL = frozenset(("ar", "fa", "he", "ur"))
+
+# Windows LCID -> 本程序语言代码。先查整条 LCID（中文/葡萄牙语要看地区），
+# 再退回主语言 ID；都不认识就回退英文。
+_LCID_SPECIAL = {
+    0x0404: "zh-TW", 0x0C04: "zh-TW", 0x1404: "zh-TW",     # 台湾 / 香港 / 澳门
+    0x0804: "zh-CN", 0x1004: "zh-CN", 0x0004: "zh-CN",     # 大陆 / 新加坡
+    0x0416: "pt-BR", 0x0816: "pt-BR",
+    0x0464: "fil", 0x0464: "fil",
+}
+_WIN_PRIMARY_LANG = {
+    0x01: "ar", 0x02: "bg", 0x04: "zh-CN", 0x05: "cs", 0x06: "da", 0x07: "de",
+    0x08: "el", 0x09: "en", 0x0A: "es", 0x0B: "fi", 0x0C: "fr", 0x0D: "he",
+    0x0E: "hu", 0x10: "it", 0x11: "ja", 0x12: "ko", 0x13: "nl", 0x14: "nb",
+    0x15: "pl", 0x16: "pt-BR", 0x18: "ro", 0x19: "ru", 0x1B: "sk", 0x1D: "sv",
+    0x1E: "th", 0x1F: "tr", 0x21: "id", 0x22: "uk", 0x26: "lv", 0x27: "lt",
+    0x29: "fa", 0x2A: "vi", 0x2B: "hy", 0x2C: "az", 0x2D: "eu", 0x2F: "mk",
+    0x37: "ka", 0x39: "hi", 0x3E: "ms", 0x3F: "kk", 0x40: "sw", 0x41: "uz",
+    0x42: "tt", 0x43: "bn", 0x44: "pa", 0x45: "gu", 0x46: "or", 0x47: "ta",
+    0x48: "te", 0x49: "kn", 0x4A: "ml", 0x4B: "as", 0x4C: "mr", 0x4E: "mn",
+    0x50: "cy", 0x51: "km", 0x52: "lo", 0x53: "my", 0x54: "gl", 0x5A: "fil",
+    0x5B: "ms", 0x5D: "si", 0x5E: "he", 0x61: "ne", 0x6A: "fil", 0x6E: "fil",
+    0x70: "fil",
+}
+
+# 语言代码别名（浏览器 / 环境变量 / 老配置里常见的写法）
+_LANG_ALIASES = {
+    "zh": "zh-CN", "zh-hans": "zh-CN", "zh-cn": "zh-CN", "zh-sg": "zh-CN",
+    "zh-hans-cn": "zh-CN", "zh-hant": "zh-TW", "zh-tw": "zh-TW",
+    "zh-hk": "zh-TW", "zh-mo": "zh-TW", "zh-hant-tw": "zh-TW",
+    "pt": "pt-BR", "pt-br": "pt-BR", "pt-pt": "pt-BR",
+    "no": "nb", "nb": "nb", "nn": "nb", "nob": "nb",
+    "in": "id", "id-id": "id", "iw": "he", "he-il": "he",
+    "tl": "fil", "fil-ph": "fil", "en-us": "en", "en-gb": "en",
+    "es-es": "es", "es-mx": "es", "de-de": "de", "fr-fr": "fr",
+    "ja-jp": "ja", "ko-kr": "ko", "ru-ru": "ru", "uk-ua": "uk",
+    "ar-sa": "ar", "fa-ir": "fa", "hi-in": "hi", "bn-bd": "bn",
+    "ta-in": "ta", "th-th": "th", "vi-vn": "vi", "ms-my": "ms",
+}
+
+_I18N = {
+    "code": "zh-CN",       # 当前界面语言
+    "catalog": {},         # 整句表：中文原文 -> 译文
+    "fallback": {},        # 英文表（当前语言缺条目时兜底）
+    "templates": [],       # [(score, regex, 译文分段)]
+    "fallback_templates": [],
+    "cache": {},           # 运行时查表缓存（日志量不小，避免每句都跑正则）
+    "bad": 0,              # 占位符对不上被丢弃的条目数
+}
+
+
+def ui_language_name(code):
+    for c, name in UI_LANGUAGES:
+        if c == code:
+            return name
+    return code or ""
+
+
+def ui_language_choices():
+    """设置里的语言下拉框：第一项是「跟随系统（当前判定到的语言）」。"""
+    auto = tr_text("跟随系统（%s）") % ui_language_name(system_ui_language())
+    return [(UI_LANG_AUTO, auto)] + list(UI_LANGUAGES)
+
+
+def i18n_locale_hint(code):
+    """设置里显示一行状态：语言包在不在、装了多少条。"""
+    if not code or code == UI_LANG_AUTO:
+        return tr_text("当前跟随系统：%s") % ui_language_name(system_ui_language())
+    norm = normalize_lang_code(code) or code
+    if norm == "zh-CN":
+        return tr_text("内置简体中文（界面文案的源语言）")
+    loaded = _read_locale(norm)
+    if loaded is None:
+        return tr_text("缺少语言包文件，界面将回退英文")
+    return tr_text("语言包已加载：%d 条译文") % len(loaded[0])
+
+
+def open_locale_dir():
+    """打开语言包目录，方便自己补翻译。"""
+    try:
+        os.makedirs(LOCALES_DIR, exist_ok=True)
+        os.startfile(LOCALES_DIR)
+        return True
+    except Exception:
+        return False
+
+
+def normalize_lang_code(raw):
+    """把 en-US / zh_Hans_CN / LANG 变量这类写法归一成本程序的语言代码。"""
+    raw = str(raw or "").strip().replace("_", "-").lower()
+    if not raw:
+        return None
+    if raw in _LANG_ALIASES:
+        return _LANG_ALIASES[raw]
+    for code in UI_LANG_CODES:
+        if code.lower() == raw:
+            return code
+    base = raw.split("-")[0]
+    if base in _LANG_ALIASES:
+        return _LANG_ALIASES[base]
+    for code in UI_LANG_CODES:
+        if code.lower().split("-")[0] == base:
+            return code
+    return None
+
+
+def _code_from_lcid(lcid):
+    try:
+        lcid = int(lcid)
+    except Exception:
+        return None
+    code = _LCID_SPECIAL.get(lcid)
+    if code:
+        return code
+    code = _WIN_PRIMARY_LANG.get(lcid & 0x3FF)
+    if not code:
+        return None
+    # 只认我们真做了语言包的语言；其它退回英文，别把界面弄成一半乱码
+    return normalize_lang_code(code)
+
+
+def system_ui_language():
+    """当前 Windows 界面语言；判断不出来时回退英文。"""
+    if os.name == "nt":
+        try:
+            lcid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            code = _code_from_lcid(lcid)
+            if code:
+                return code
+        except Exception:
+            pass
+    for name in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        raw = (os.environ.get(name) or "").strip()
+        if raw:
+            code = normalize_lang_code(raw.split(":")[0].split(".")[0])
+            if code:
+                return code
+    return "en"
+
+
+# ---- 格式模板：带 %s / %d / %.2f 的文案也能按整句匹配后回填
+
+_I18N_FORMAT = re.compile(
+    r"%(?:\([^)]*\))?[-+ #0]*\d*(?:\.\d+)?[hlL]?[diouxXeEfFgGcrsa]")
+
+
+def _split_format(text):
+    """把格式串拆成 [('lit', 文本) | ('ph', 占位符)]，%% 当作一个字面量 %。"""
+    parts = []
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] != "%":
+            j = text.find("%", i)
+            if j < 0:
+                j = n
+            parts.append(("lit", text[i:j]))
+            i = j
+        elif text.startswith("%%", i):
+            parts.append(("lit", "%"))
+            i += 2
+        else:
+            m = _I18N_FORMAT.match(text, i)
+            if m is None:
+                parts.append(("lit", "%"))
+                i += 1
+            else:
+                parts.append(("ph", m.group(0)))
+                i = m.end()
+    return parts
+
+
+def _format_count(text):
+    return sum(1 for kind, _v in _split_format(text) if kind == "ph")
+
+
+_CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+
+def _translate_fragment(text):
+    """模板里回填的一段文字如果本身就是一条已翻译的界面名（模型名/语种名等），
+    也顺手翻掉，避免出现「Загрузка「base（多语种）」」这种半中半外。"""
+    if not text or not _CJK_RE.search(text):
+        return text
+    hit = _I18N["catalog"].get(text)
+    if hit is not None:
+        return hit
+    fallback = _I18N["fallback"]
+    if fallback:
+        hit = fallback.get(text)
+        if hit is not None:
+            return hit
+    return text
+
+
+def _render_template(dst_parts, groups):
+    out = []
+    gi = 0
+    for kind, value in dst_parts:
+        if kind == "lit":
+            out.append(value)
+        else:
+            if gi >= len(groups):
+                return None
+            out.append(_translate_fragment(groups[gi]))
+            gi += 1
+    if gi != len(groups):
+        return None
+    return "".join(out)
+
+
+def _compile_template(src, dst):
+    """把一条「源模板 + 译文模板」编成正则和回填方案；不安全就返回 None。"""
+    src_parts = _split_format(src)
+    dst_parts = _split_format(dst)
+    n_src = sum(1 for kind, _v in src_parts if kind == "ph")
+    n_dst = sum(1 for kind, _v in dst_parts if kind == "ph")
+    if n_src == 0 or n_src != n_dst:
+        return None
+    literal = "".join(v for kind, v in src_parts if kind == "lit").strip()
+    if len(literal) < 1:
+        return None                     # 纯 "%s" 之类的模板匹配一切，跳过
+    pattern = []
+    for kind, value in src_parts:
+        pattern.append(re.escape(value) if kind == "lit" else "(.+?)")
+    try:
+        rx = re.compile("".join(pattern), re.S)
+    except re.error:
+        return None
+    score = len(literal) * 2 + sum(len(v) for k, v in dst_parts if k == "lit")
+    return (score, rx, dst_parts)
+
+
+def _build_templates(catalog):
+    out = []
+    for src, dst in catalog.items():
+        if "%" not in src and "%" not in dst:
+            continue
+        item = _compile_template(src, dst)
+        if item is not None:
+            out.append(item)
+    out.sort(key=lambda x: -x[0])       # 固定文字越长越优先，避免短的抢匹配
+    return out
+
+
+def _read_locale(code):
+    """读一个语言包，返回 (整句表, 被丢弃的条目数)；文件不存在返回 None。"""
+    path = os.path.join(LOCALES_DIR, code + ".json")
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    strings = data.get("strings")
+    if not isinstance(strings, dict):
+        strings = data
+    out = {}
+    bad = 0
+    for key, value in strings.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        if not key.strip() or not value.strip() or key.startswith("_"):
+            continue
+        if _format_count(key) != _format_count(value):
+            bad += 1
+            continue
+        out[key] = value
+    return out, bad
+
+
+def set_ui_language(code):
+    """切换界面语言并加载语言包（缺包时退回英文）。返回实际生效的语言代码。"""
+    norm = normalize_lang_code(code) or "en"
+    catalog = {}
+    bad = 0
+    if norm != "zh-CN":
+        loaded = _read_locale(norm)
+        if loaded is None and norm != "en":
+            norm = "en"                 # 没这个语言包：先上英文，别整成空白界面
+            loaded = _read_locale("en")
+        if loaded is not None:
+            catalog, bad = loaded
+    fallback = {}
+    if norm not in ("zh-CN", "en"):
+        fb = _read_locale("en")
+        if fb is not None:
+            fallback = fb[0]
+    _I18N.update({
+        "code": norm,
+        "catalog": catalog,
+        "fallback": fallback,
+        "templates": _build_templates(catalog),
+        "fallback_templates": _build_templates(fallback),
+        "cache": {},
+        "bad": bad,
+    })
+    return norm
+
+
+def i18n_apply(cfg=None):
+    """按配置/环境变量决定界面语言。cfg["ui_lang"]=auto 表示跟随系统。"""
+    code = UI_LANG_AUTO
+    if isinstance(cfg, dict):
+        code = str(cfg.get("ui_lang") or UI_LANG_AUTO)
+    env = (os.environ.get("SC_UI_LANG") or "").strip()
+    if env:
+        code = env
+    if code in ("", UI_LANG_AUTO, "system", "default"):
+        code = system_ui_language()
+    return set_ui_language(code)
+
+
+def ui_language():
+    return _I18N["code"]
+
+
+def ui_is_rtl():
+    return _I18N["code"] in UI_LANG_RTL
+
+
+def _translate(s):
+    for catalog, templates in ((_I18N["catalog"], _I18N["templates"]),
+                               (_I18N["fallback"], _I18N["fallback_templates"])):
+        if not catalog:
+            continue
+        hit = catalog.get(s)
+        if hit is not None:
+            return hit
+        for _score, rx, dst_parts in templates:
+            m = rx.fullmatch(s)
+            if m is not None:
+                out = _render_template(dst_parts, m.groups())
+                if out is not None:
+                    return out
+    return s
+
+
+def tr_text(text):
+    """把一条界面文案翻成当前语言；翻不到就原样返回。"""
+    if not isinstance(text, str) or not text:
+        return text
+    if _I18N["code"] == "zh-CN":
+        return text
+    cache = _I18N["cache"]
+    out = cache.get(text)
+    if out is not None:
+        return out
+    try:
+        out = _translate(text)
+    except Exception:
+        out = text
+    if len(cache) > 6000:
+        cache.clear()
+    cache[text] = out
+    return out
+
+
+def T(text):
+    """显式翻译。控件/日志/弹窗已自动翻，这里只给 StringVar、拼接文案等用。"""
+    return tr_text(text)
+
+
+def Tf(text, *args):
+    """翻译带 %s 的文案再格式化；译文占位符数量不对时退回原文，绝不抛异常。"""
+    fmt = tr_text(text)
+    try:
+        return fmt % args
+    except Exception:
+        try:
+            return text % args
+        except Exception:
+            return text
+
+
+def lang_display(code):
+    """语种在界面上的显示名（跟随界面语言）。"""
+    if not code:
+        return T("未知")
+    entry = LANG_TABLE.get(code)
+    if entry is None:
+        return str(code)
+    return tr_text(entry[0])
+
+
+# ---- 把翻译挂到 Tk 控件 / 弹窗上（只改显示，不碰任何逻辑判断用的字符串）
+
+_I18N_TK_PATCHED = [False]
+
+
+def _text_units(text):
+    """按「一个汉字 = 两个字符宽」估算控件需要的字符宽度。"""
+    n = 0
+    for ch in str(text):
+        n += 2 if ord(ch) > 0x2E7F else 1
+    return n
+
+
+def _rtl_options(opts, widget_name=""):
+    """阿拉伯语/希伯来语等从右往左的语言：文字靠右排，看起来才自然。
+
+    Tk 不做界面镜像，这里只把「控件内的文字对齐」改成右对齐；整体网格仍是左到右。
+    只对确实有 -anchor/-justify 选项的控件下手（ttk 的按钮、LabelFrame 没有）。
+    """
+    if not ui_is_rtl() or not isinstance(opts, dict):
+        return
+    raw = str(widget_name).lower()
+    is_ttk = raw.startswith("ttk::")
+    name = raw[5:] if is_ttk else raw
+    if is_ttk and name != "label":
+        return                       # ttk 按钮/勾选框没有 -anchor
+    if name not in ("label", "tlabel", "button", "checkbutton", "radiobutton"):
+        return
+    opts.setdefault("anchor", "e")
+    if "wraplength" in opts or "\n" in str(opts.get("text") or ""):
+        opts.setdefault("justify", "right")
+
+
+def _grow_width(opts, widget_name=""):
+    """译文比中文长时把 width 放大，避免下拉框/按钮把文字切成半截。
+
+    下拉框留个上限：长选项（"跟随语音翻译（云端翻译（需密钥））"这类）本来在
+    中文界面也放不下，撑太宽会把整行挤出窗口，展开下拉列表时仍能看到全文。
+    """
+    text = opts.get("text")
+    values = opts.get("values")
+    is_combo = "combobox" in str(widget_name).lower()
+    if isinstance(text, str) and text:
+        need = _text_units(text)
+    elif isinstance(values, (list, tuple)) and values:
+        need = max(_text_units(v) for v in values) + 1
+    else:
+        return
+    cap = 34 if is_combo else 80
+    cur = opts.get("width")
+    if cur is None:
+        if values is not None and need > 20:
+            opts["width"] = min(need, cap)      # Combobox 默认 20 字符
+        return
+    try:
+        cur = int(cur)
+    except Exception:
+        return
+    if need > cur:
+        opts["width"] = max(cur, min(need, cap))
+
+
+def i18n_patch_tk(tk, ttk=None):
+    """控件级自动翻译：tk.Label(text=...) 之类不用逐处改，创建和 configure 时自动查表。"""
+    if _I18N_TK_PATCHED[0]:
+        return
+    _I18N_TK_PATCHED[0] = True
+    orig_init = tk.Widget.__init__
+
+    def widget_init(self, master, widgetName, cnf=None, kw=None, extra=()):
+        if kw:
+            text = kw.get("text")
+            if isinstance(text, str):
+                kw = dict(kw)
+                kw["text"] = tr_text(text)
+                _grow_width(kw, widgetName)
+                _rtl_options(kw, widgetName)
+            elif kw.get("values") is not None:
+                kw = dict(kw)
+                _grow_width(kw, widgetName)
+        if cnf and isinstance(cnf, dict) and isinstance(cnf.get("text"), str):
+            cnf = dict(cnf)
+            cnf["text"] = tr_text(cnf["text"])
+        return orig_init(self, master, widgetName, cnf or {}, kw or {}, extra)
+
+    tk.Widget.__init__ = widget_init
+
+    orig_configure = tk.Misc.configure
+
+    def configure(self, cnf=None, **kw):
+        wclass = ""
+        cur_w = 0
+        try:
+            wclass = self.winfo_class()
+            cur_w = int(float(self.cget("width") or 0))
+        except Exception:
+            pass
+
+        def fix(opts):
+            if not isinstance(opts, dict):
+                return opts
+            if isinstance(opts.get("text"), str):
+                opts["text"] = tr_text(opts["text"])
+            if ("text" in opts or opts.get("values") is not None) \
+                    and "width" not in opts and cur_w > 0:
+                opts["width"] = cur_w
+            if "text" in opts or "values" in opts:
+                _grow_width(opts, wclass)
+            if "text" in opts:
+                _rtl_options(opts, wclass)
+            return opts
+
+        if cnf is not None and isinstance(cnf, dict):
+            cnf = fix(dict(cnf))
+        kw = fix(kw)
+        return orig_configure(self, cnf, **kw)
+
+    tk.Misc.configure = configure
+    tk.Misc.config = configure
+
+    orig_title = tk.Wm.wm_title
+
+    def wm_title(self, string=None):
+        if isinstance(string, str):
+            string = tr_text(string)
+        return orig_title(self, string)
+
+    tk.Wm.wm_title = wm_title
+    tk.Wm.title = wm_title
+
+    orig_create_text = tk.Canvas.create_text
+
+    def create_text(self, *args, **kw):
+        if isinstance(kw.get("text"), str):
+            kw["text"] = tr_text(kw["text"])
+        return orig_create_text(self, *args, **kw)
+
+    tk.Canvas.create_text = create_text
+
+    if ttk is not None:
+        orig_add = ttk.Notebook.add
+
+        def notebook_add(self, child, **kw):
+            if isinstance(kw.get("text"), str):
+                kw["text"] = tr_text(kw["text"])
+            return orig_add(self, child, **kw)
+
+        ttk.Notebook.add = notebook_add
+
+
+def i18n_patch_dialogs(messagebox=None, filedialog=None):
+    """messagebox / 文件对话框的标题和正文也自动翻。"""
+    if messagebox is not None and not getattr(messagebox, "_sc_i18n", False):
+        messagebox._sc_i18n = True
+        for name in ("showinfo", "showwarning", "showerror", "askquestion",
+                     "askyesno", "askokcancel", "askyesnocancel",
+                     "askretrycancel"):
+            orig = getattr(messagebox, name, None)
+            if orig is None:
+                continue
+
+            def make(fn):
+                def inner(title=None, message=None, **kw):
+                    if isinstance(title, str):
+                        title = tr_text(title)
+                    if isinstance(message, str):
+                        message = tr_text(message)
+                    if isinstance(kw.get("detail"), str):
+                        kw["detail"] = tr_text(kw["detail"])
+                    return fn(title, message, **kw)
+                return inner
+            setattr(messagebox, name, make(orig))
+    if filedialog is not None and not getattr(filedialog, "_sc_i18n", False):
+        filedialog._sc_i18n = True
+        for name in ("askopenfilename", "askopenfilenames",
+                     "asksaveasfilename", "askdirectory"):
+            orig = getattr(filedialog, name, None)
+            if orig is None:
+                continue
+
+            def make(fn):
+                def inner(*args, **kw):
+                    if isinstance(kw.get("title"), str):
+                        kw["title"] = tr_text(kw["title"])
+                    return fn(*args, **kw)
+                return inner
+            setattr(filedialog, name, make(orig))
 
 
 # ---------------------------------------------------------------- 全局快捷键 / 鼠标穿透
@@ -934,6 +1605,28 @@ OCR_BACKEND_OPTIONS = [
 ]
 OCR_BACKEND_LABELS = dict(OCR_BACKEND_OPTIONS)
 OCR_BACKEND_BY_LABEL = dict((label, code) for code, label in OCR_BACKEND_OPTIONS)
+
+
+def ocr_lang_label(code):
+    return tr_text(OCR_LANG_LABELS.get(code, code))
+
+
+def ocr_lang_from_label(label):
+    for code, text in OCR_LANG_OPTIONS:
+        if tr_text(text) == label:
+            return code
+    return OCR_LANG_BY_LABEL.get(label, "auto")
+
+
+def ocr_backend_label(code):
+    return tr_text(OCR_BACKEND_LABELS.get(code, code))
+
+
+def ocr_backend_from_label(label):
+    for code, text in OCR_BACKEND_OPTIONS:
+        if tr_text(text) == label:
+            return code
+    return OCR_BACKEND_BY_LABEL.get(label, "auto")
 
 # PP-OCRv5 移动端模型（PaddleOCR / RapidOCR 的 ONNX 转换版）：
 #   det 4.8MB + rec 16.6MB + dict 74KB，一个识别模型覆盖 中/英/日，
@@ -2543,7 +3236,7 @@ def engine_label_for(cfg, scope="voice"):
     if scope == "ocr":
         raw = str(cfg.get("ocr_mt_engine_id") or "").strip()
         if not raw or raw == "follow":
-            return engine_label_of(cfg) + "（跟随语音）"
+            return tr_text(engine_label_of(cfg)) + tr_text("（跟随语音）")
         eid = engine_id_for(cfg, scope)
         if eid in ENGINE_LABELS:
             return ENGINE_LABELS[eid]
@@ -2555,7 +3248,11 @@ def engine_label_for(cfg, scope="voice"):
 
 
 def engine_choices(cfg=None, scope="voice"):
-    """返回 [(下拉框显示名, 引擎 id, 干净名称)]；显示名会标注缺模型/缺密钥状态。"""
+    """返回 [(下拉框显示名, 引擎 id, 干净名称)]；显示名会标注缺模型/缺密钥状态。
+
+    显示名按当前界面语言翻译，第三项「干净名称」保持中文——它会写进 config 的
+    engine 字段，是给老配置兼容用的，不能跟着界面语言变。
+    """
     cfg = cfg if cfg is not None else load_config()
     out = []
     for eid in ENGINE_ORDER:
@@ -2571,14 +3268,14 @@ def engine_choices(cfg=None, scope="voice"):
                 hint = "〔仅英→中〕"
         elif eid == ENGINE_CLOUD and not cloud_conf(cfg, scope)["key"]:
             hint = "〔未填密钥〕"
-        out.append((label + hint, eid, label))
+        out.append((tr_text(label) + tr_text(hint), eid, label))
     for ent in custom_models(cfg, "mt"):
         eid = GGUF_ENGINE_PREFIX + ent["id"]
         label = "GGUF：%s（本地）" % (ent.get("name") or ent["id"])
         path = ent.get("path") or ""
         hint = "" if (os.path.isfile(path) and os.path.getsize(path) > 1024 * 1024) \
             else "〔文件缺失〕"
-        out.append((label + hint, eid, label))
+        out.append((tr_text(label) + tr_text(hint), eid, label))
     # 自定义模型可能重名：显示名加 id 区分，别让两个选项撞在一起
     seen = set()
     fixed = []
@@ -4026,7 +4723,7 @@ class ComputeManager:
         """主界面显示的一行算力状态（short=True 时把显卡名缩到最短）。"""
         snap = self.snapshot()
         o = self.options()
-        parts = [COMPUTE_MODE_LABELS.get(o["mode"], o["mode"]).split("（")[0]]
+        parts = [tr_text(COMPUTE_MODE_SHORT.get(o["mode"], o["mode"]))]
         gpu = snap.get("gpu")
         if o["mode"] != "cpu" and gpu:
             name = gpu["name"]
@@ -4034,18 +4731,18 @@ class ComputeManager:
                 for token in ("NVIDIA ", "GeForce ", "AMD ", "Radeon ", "Intel ",
                               " Laptop GPU", " Graphics", "GPU"):
                     name = name.replace(token, "")
-                name = " ".join(name.split())[:16] or "显卡"
+                name = " ".join(name.split())[:16] or tr_text("显卡")
             parts.append(name)
-            parts.append("显存 %.1f/%.1f GB" % (gpu["used_mb"] / 1024.0,
-                                              gpu["total_mb"] / 1024.0))
+            parts.append(tr_text("显存 %.1f/%.1f GB") % (gpu["used_mb"] / 1024.0,
+                                                       gpu["total_mb"] / 1024.0))
             if snap.get("vram_reserved_mb"):
-                parts.append("预占 %d MB" % snap["vram_reserved_mb"])
+                parts.append(tr_text("预占 %d MB") % snap["vram_reserved_mb"])
         else:
-            parts.append("不占显存")
+            parts.append(tr_text("不占显存"))
         if snap.get("threads"):
-            parts.append("%d 线程" % snap["threads"])
+            parts.append(tr_text("%d 线程") % snap["threads"])
         if snap.get("rss_mb"):
-            parts.append("内存 %d MB" % snap["rss_mb"])
+            parts.append(tr_text("内存 %d MB") % snap["rss_mb"])
         return " · ".join(parts)
 
     def describe(self, refresh=False):
@@ -4054,47 +4751,50 @@ class ComputeManager:
         o = self.options()
         gpu = caps["gpu"]
         lines = []
-        lines.append("运算方式：%s" % COMPUTE_MODE_LABELS.get(o["mode"], o["mode"]))
+        lines.append(tr_text("运算方式：%s") % compute_mode_label(o["mode"]))
         if gpu:
-            lines.append("显卡：%s（第 %d 张）· 显存 %d/%d MB · 驱动 %s"
+            lines.append(tr_text("显卡：%s（第 %d 张）· 显存 %d/%d MB · 驱动 %s")
                          % (gpu["name"], gpu["index"], gpu["used_mb"],
                             gpu["total_mb"], gpu.get("driver") or "?"))
-            lines.append("显存预算：%d MB（上限 %s，给其它程序留 %d MB）"
+            lines.append(tr_text("显存预算：%d MB（上限 %s，给其它程序留 %d MB）")
                          % (caps["total_budget_mb"],
-                            ("自动" if not o["gpu_mem_limit_mb"]
+                            (tr_text("自动") if not o["gpu_mem_limit_mb"]
                              else "%d MB" % o["gpu_mem_limit_mb"]),
                             o["gpu_keep_free_mb"]))
         else:
-            lines.append("显卡：未检测到（%s）" % (probe_gpus()["error"] or "无"))
-        lines.append("CUDA 运行库：%s" % caps["cuda_msg"])
-        lines.append("llama.cpp 显卡后端：%s"
-                     % {"cuda": "CUDA 已就绪", "vulkan": "Vulkan 已就绪",
-                        "cpu": "未启用（翻译走 CPU）"}[caps["llama_backend"]])
+            lines.append(tr_text("显卡：未检测到（%s）")
+                         % (probe_gpus()["error"] or tr_text("无")))
+        lines.append(tr_text("CUDA 运行库：%s") % tr_text(caps["cuda_msg"]))
+        lines.append(tr_text("llama.cpp 显卡后端：%s")
+                     % tr_text({"cuda": "CUDA 已就绪", "vulkan": "Vulkan 已就绪",
+                                "cpu": "未启用（翻译走 CPU）"}[caps["llama_backend"]]))
         ti = caps["torch"]
-        lines.append("torch：%s（%s）" % (ti.get("version") or "未安装",
-                                          "CUDA 可用" if ti.get("cuda") else "只用 CPU"))
-        lines.append("CPU 线程：%d" % caps["threads"])
+        lines.append(tr_text("torch：%s（%s）")
+                     % (ti.get("version") or tr_text("未安装"),
+                        tr_text("CUDA 可用") if ti.get("cuda") else tr_text("只用 CPU")))
+        lines.append(tr_text("CPU 线程：%d") % caps["threads"])
         # 三个阶段实际会落在哪、为什么
         try:
             ap = self.asr_plan(self.cfg.get("model_size"))
-            lines.append("  · 语音识别：%s" % ap["label"])
+            lines.append(tr_text("  · 语音识别：%s") % tr_text(ap["label"]))
             if ap.get("reason"):
-                lines.append("    %s" % ap["reason"])
+                lines.append("    %s" % tr_text(ap["reason"]))
         except Exception:
             pass
         try:
-            lines.append("  · 翻译：%s" % self._mt_label())
+            lines.append(tr_text("  · 翻译：%s") % self._mt_label())
         except Exception:
             pass
         try:
-            lines.append("  · 语种识别：%s" % self.lid_plan()["label"])
+            lines.append(tr_text("  · 语种识别：%s") % tr_text(self.lid_plan()["label"]))
         except Exception:
             pass
         snap = self.snapshot()
-        lines.append("预占用：显存 %d MB · 内存 %d MB"
-                     % (snap.get("vram_reserved_mb", 0), snap.get("ram_reserved_mb", 0)))
+        lines.append(tr_text("预占用：显存 %d MB · 内存 %d MB")
+                     % (snap.get("vram_reserved_mb", 0),
+                        snap.get("ram_reserved_mb", 0)))
         if snap.get("rss_mb"):
-            lines.append("本程序当前内存：%d MB" % snap["rss_mb"])
+            lines.append(tr_text("本程序当前内存：%d MB") % snap["rss_mb"])
         return "\n".join(lines)
 
     def _mt_label(self):
@@ -4333,7 +5033,8 @@ def _whisper_entry(key):
     d = os.path.join(MODELS_DIR, key)
     return {
         "id": key, "kind": "asr", "label": asr_label(key),
-        "note": "Whisper · %s" % ("仅英语" if key.endswith(".en") else "多语种（可自动检测语种）"),
+        "note": "Whisper · " + tr_text("仅英语" if key.endswith(".en")
+                                       else "多语种（可自动检测语种）"),
         "approx": WHISPER_MB.get(key, 0) * 1024 * 1024,
         "paths": [d], "delete": [d],
         "ready": lambda: whisper_dir_ready(d),
@@ -5039,9 +5740,9 @@ class Engine:
         before = self.tracker.current
         cur, c = self.tracker.vote(lang, conf, win.size / float(SAMPLE_RATE))
         if cur and before and cur != before:
-            alt = ", ".join("%s %.0f%%" % (lang_name(k), v * 100) for k, v in top[1:3])
+            alt = ", ".join("%s %.0f%%" % (lang_display(k), v * 100) for k, v in top[1:3])
             self.log("语种切换：%s（置信度 %.0f%%，次选 %s）"
-                     % (lang_name(cur), c * 100, alt or "无"))
+                     % (lang_display(cur), c * 100, alt or "无"))
         return cur, c
 
     # -- 语音识别
@@ -5221,7 +5922,7 @@ class Engine:
         if (not _retry and not preview and lang and raw_lang and raw_lang != lang
                 and raw_conf >= 0.75):
             self.log("这一句更像%s（%.0f%%），按它重新识别"
-                     % (lang_name(raw_lang), raw_conf * 100))
+                     % (lang_display(raw_lang), raw_conf * 100))
             self.tracker.current = raw_lang
             self.tracker.conf = max(self.tracker.conf, raw_conf)
             return self.transcribe(audio, preview=preview, _retry=True)
@@ -5262,7 +5963,7 @@ class Engine:
         if lid_lang and not preview and script_conflicts(detected, text):
             script, _share = dominant_script(text)
             self.log("识别出的文字以%s为主，和判出的%s对不上，这次不采信语种识别"
-                     % (script or "未知书写系统", lang_name(detected)))
+                     % (script or "未知书写系统", lang_display(detected)))
             self.tracker.demote(detected)
             prob = min(prob, 0.5)
         self.last_lang = detected
@@ -5364,7 +6065,7 @@ class Engine:
                 if want not in self._cloud_lang_warned:
                     self._cloud_lang_warned.add(want)
                     self.log("云端识别不支持指定语种 %s，交给模型自动判断。"
-                             % lang_name(want))
+                             % lang_display(want))
             req = urllib.request.Request(
                 conf["base"].rstrip("/") + "/chat/completions",
                 data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -5655,7 +6356,7 @@ class Engine:
     def _translate_nllb(self, text, src, tgt):
         s_code, t_code = nllb_code(src), nllb_code(tgt)
         if not s_code or not t_code:
-            self.log("暂不支持 %s → %s 的本地翻译" % (lang_name(src), lang_name(tgt)))
+            self.log("暂不支持 %s → %s 的本地翻译" % (lang_display(src), lang_display(tgt)))
             return ""
         try:
             sp, tr, valid = self.init_nllb()
@@ -6051,6 +6752,8 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
     import tkinter as tk
     from tkinter import ttk, messagebox, filedialog
 
+    i18n_patch_dialogs(messagebox, filedialog)   # 模型管理窗口里的弹窗/选择框也翻译
+
     win = tk.Toplevel(parent)
     win.title("模型管理")
     win.geometry("900x680")
@@ -6099,7 +6802,7 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
             pass
 
     win.after(800, _poll_cancel_btn)
-    tk.Label(win, anchor="w", fg="#666",
+    tk.Label(win, anchor="w", fg="#666", justify="left", wraplength=860,
              text="识别模型、翻译模型都在这里装和卸；下载进度看主窗口日志。"
                   "「已卸载」的模型不会被后台偷偷下载回来。").pack(fill="x", padx=14)
 
@@ -6164,7 +6867,9 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
         if used > 512 * 1024:
             return "不完整 · %s" % format_size(used), "#b45309"
         approx = entry.get("approx") or 0
-        return ("未安装" + (" · 约 %s" % format_size(approx) if approx else "")), "#666666"
+        # 「未安装」和「 · 约 145 MB」是两段拼起来的，得分别翻再拼，整句匹配不到
+        tail = (tr_text(" · 约 %s") % format_size(approx)) if approx else ""
+        return tr_text("未安装") + tail, "#666666"
 
     def after_change():
         rebuild()
@@ -6389,7 +7094,8 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
             build_row(inner, canvas, ent)
         tk.Frame(inner, height=6, bg="#ffffff").pack()
 
-        total_var.set("模型总占用：%s" % format_size(model_disk_usage(model_entries(cfg))))
+        total_var.set(tr_text("模型总占用：%s")
+                      % format_size(model_disk_usage(model_entries(cfg))))
 
     # ---- 添加自定义模型
     def open_add_dialog():
@@ -6488,9 +7194,10 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
         row5 = tk.Frame(t2)
         row5.pack(fill="x", padx=10, pady=(8, 2))
         tk.Label(row5, text="提示词模板", width=12, anchor="w").pack(side="left")
-        tpl_var = tk.StringVar(value=GgufClient.PROMPT_CHOICES[0][0])
+        tpl_names = [tr_text(n) for n, _tpl in GgufClient.PROMPT_CHOICES]
+        tpl_var = tk.StringVar(value=tpl_names[0])
         tpl_combo = ttk.Combobox(row5, textvariable=tpl_var, width=34, state="readonly",
-                                 values=[n for n, _t in GgufClient.PROMPT_CHOICES] + ["自定义…"])
+                                 values=tpl_names + [tr_text("自定义…")])
         tpl_combo.pack(side="left")
 
         tpl_text = tk.Text(t2, height=4, width=84, wrap="word")
@@ -6498,8 +7205,8 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
         tpl_text.insert("1.0", GgufClient.PROMPT_CHAT)
 
         def on_tpl(_evt=None):
-            for name, tpl in GgufClient.PROMPT_CHOICES:
-                if name == tpl_var.get():
+            for (name, tpl), shown in zip(GgufClient.PROMPT_CHOICES, tpl_names):
+                if shown == tpl_var.get():
                     tpl_text.delete("1.0", "end")
                     tpl_text.insert("1.0", tpl)
                     return
@@ -6692,16 +7399,25 @@ def run_gui():
     from tkinter import ttk, messagebox
 
     cfg = load_config()
+    # 界面语言：先定语言再建控件（auto = 跟随系统语言，可在「设置… → 界面」里改）
+    i18n_apply(cfg)
+    i18n_patch_tk(tk, ttk)            # 控件文字在创建/configure 时自动查表翻译
+    i18n_patch_dialogs(messagebox)    # messagebox 标题与正文
     root = tk.Tk()
     root.title("%s v%s" % (APP_NAME, APP_VERSION))
-    root.geometry("900x620")
-    root.minsize(840, 540)
+    root.geometry("1040x660")
+    root.minsize(940, 540)
+    FONT_FORM = ("Microsoft YaHei UI", 9)
 
     log_box = tk.Text(root, height=14, bg="#f7f7f9", relief="flat", font=("Microsoft YaHei UI", 10))
     # 先创建日志框（建控件时就要往里写日志），最后再 pack：让它吃掉剩余高度，
     # 控件区永远在上方，窗口默认大小也不会把底部按钮挤出窗口。
 
     def log(msg):
+        try:
+            msg = tr_text(str(msg))      # 日志也走翻译；模板类消息按整句匹配后回填
+        except Exception:
+            pass
         log_box.insert("end", "[%s] %s\n" % (time.strftime("%H:%M:%S"), msg))
         log_box.see("end")
 
@@ -6709,6 +7425,7 @@ def run_gui():
              "preview_mark": None, "locked": bool(cfg.get("overlay_locked", False)),
              "hotkeys": None, "compute": get_compute(cfg, log),
              "compute_win": None, "settings_win": None,
+             "ui_restart": False,
              # 屏幕取词：锁定 / 正在识别 / 取词翻译用的临时引擎 / 全屏框选窗
              "ocr_locked": bool(cfg.get("ocr_locked", False)),
              "ocr_busy": False, "ocr_mt_engine": None, "ocr_pick_win": None}
@@ -6982,10 +7699,10 @@ def run_gui():
     def refresh_hints():
         """字幕下方唯一一处快捷键速查：固定功能名 + 按键，不随状态改变措辞。"""
         parts = [
-            "监听 %s" % hk_text("listen"),
-            "显隐 %s" % hk_text("hide"),
-            "锁定 %s" % hk_text("lock"),
-            "取词 %s" % hk_text("ocr"),
+            tr_text("监听 %s") % hk_text("listen"),
+            tr_text("显隐 %s") % hk_text("hide"),
+            tr_text("锁定 %s") % hk_text("lock"),
+            tr_text("取词 %s") % hk_text("ocr"),
         ]
         hint_lbl.configure(text="   ".join(parts),
                            fg="#d8a657" if state["locked"] else "#8b919c")
@@ -7014,7 +7731,7 @@ def run_gui():
                     txt, col = "%s 待机" % meter, "#6b7280"
                 lg = state.get("last_lang")
                 if lg:
-                    txt = "%s · %s" % (lang_name(lg), txt)
+                    txt = "%s · %s" % (lang_display(lg), txt)
                 level_lbl.configure(text=txt, fg=col)
         except Exception:
             return
@@ -7506,7 +8223,7 @@ def run_gui():
         subs.configure(state="normal")
         subs.insert("end", time.strftime("%H:%M:%S") + " ", "ts")
         if lang:
-            tag = lang_name(lang)
+            tag = lang_display(lang)
             if prob and prob < 0.6:
                 tag += "?"          # 语种把握不大时打个问号
             subs.insert("end", "[" + tag + "] ", "lang")
@@ -7539,9 +8256,9 @@ def run_gui():
         keep = None if following else anchor_top()
         subs.configure(state="normal")
         subs.insert("end", time.strftime("%H:%M:%S") + " ", "ts")
-        tag = "屏幕"
+        tag = tr_text("屏幕")
         if lang:
-            tag += "·" + lang_name(lang)
+            tag += "·" + lang_display(lang)
         subs.insert("end", "[" + tag + "] ", "ocr_tag")
         subs.insert("end", (zh or text) + "\n", "ocr_zh")
         if zh and text:
@@ -7685,16 +8402,17 @@ def run_gui():
         return keys
 
     def asr_choice_label(key):
-        label = asr_label(key)
+        # 显示名跟着界面语言走；未装/未填密钥这类后缀单独翻，拼出来的整句才自然
+        label = tr_text(asr_label(key))
         if key == CLOUD_ASR_ID and not cloud_asr_ready(cfg):
-            return label + "〔未填密钥〕"
+            return label + tr_text("〔未填密钥〕")
         if key == cfg.get("model_size"):
             return label
         if asr_ready(key):
             return label
         if key in removed_model_ids():
-            return label + "〔已卸载〕"
-        return label + "〔未安装〕"
+            return label + tr_text("〔已卸载〕")
+        return label + tr_text("〔未安装〕")
 
     def refresh_model_combo():
         keys = asr_choice_keys()
@@ -7779,14 +8497,15 @@ def run_gui():
     eng_combo.grid(row=1, column=3, sticky="w", pady=4)
     refresh_engine_combo()
 
-    # 语种设置行
-    LANG_CODE_BY_LABEL = {"自动检测（推荐）": "auto"}
-    LANG_LABEL_BY_CODE = {"auto": "自动检测（推荐）"}
-    for code, (name, _) in LANG_TABLE.items():
-        label = "%s (%s)" % (name, code)
+    # 语种设置行：显示名跟随界面语言，值仍然是稳定的语种代码（en / ja / …）
+    auto_label = tr_text("自动检测（推荐）")
+    LANG_CODE_BY_LABEL = {auto_label: "auto"}
+    LANG_LABEL_BY_CODE = {"auto": auto_label}
+    for code in LANG_TABLE:
+        label = "%s (%s)" % (lang_display(code), code)
         LANG_CODE_BY_LABEL[label] = code
         LANG_LABEL_BY_CODE.setdefault(code, label)
-    src_labels = ["自动检测（推荐）"] + [
+    src_labels = [auto_label] + [
         LANG_LABEL_BY_CODE[c] for c in
         ["en", "ja", "ko", "ru", "fr", "de", "es", "pt", "it", "ar", "hi", "tr",
          "vi", "th", "id", "ms", "nl", "pl", "uk", "yue"] if c in LANG_LABEL_BY_CODE]
@@ -7810,8 +8529,8 @@ def run_gui():
         save_config(cfg)
         if state.get("engine"):
             state["engine"].cfg = cfg
-        s = "AI 自动检测" if cfg["src_lang"] == "auto" else lang_name(cfg["src_lang"])
-        log("语种设置：%s → %s（立即生效）" % (s, lang_name(cfg["target_lang"])))
+        s = "AI 自动检测" if cfg["src_lang"] == "auto" else lang_display(cfg["src_lang"])
+        log("语种设置：%s → %s（立即生效）" % (s, lang_display(cfg["target_lang"])))
         if cfg["src_lang"] == "auto" and asr_is_english_only(cfg.get("model_size")):
             log("注意：当前是纯英语模型，自动检测无效。请把识别模型换成多语种模型。")
 
@@ -7820,15 +8539,15 @@ def run_gui():
 
     # ---- 算力（CPU / 显卡）快选 + 实时状态
     # 想细调（显存上限、预占用、线程数、分阶段指定设备）走「设置… → 工具 → 算力分配…」。
-    add_form_label(ctrl_panel, "运算方式", 2, 4)
+    add_form_label(ctrl_panel, "运算方式", 3, 0)
     mode_combo = ttk.Combobox(ctrl_panel, width=20, state="readonly",
-                              values=[COMPUTE_MODE_LABELS[m] for m in COMPUTE_MODES])
-    mode_combo.grid(row=2, column=5, sticky="w", pady=4)
+                              values=[compute_mode_label(m) for m in COMPUTE_MODES])
+    mode_combo.grid(row=3, column=1, sticky="w", pady=4)
     cur_mode = compute_cfg(cfg)["mode"]
-    mode_combo.set(COMPUTE_MODE_LABELS.get(cur_mode, COMPUTE_MODE_LABELS["auto"]))
+    mode_combo.set(compute_mode_label(cur_mode))
     comp_lbl = tk.Label(ctrl_panel, text="", fg="#666", anchor="w",
                         font=("Microsoft YaHei UI", 8))
-    comp_lbl.grid(row=3, column=1, columnspan=5, sticky="w", pady=(0, 2))
+    comp_lbl.grid(row=3, column=2, columnspan=4, sticky="w", pady=(0, 2))
 
     def refresh_compute_label():
         try:
@@ -7837,7 +8556,7 @@ def run_gui():
             pass
 
     def on_mode_change(_evt=None):
-        mode = COMPUTE_MODE_BY_LABEL.get(mode_combo.get(), "auto")
+        mode = compute_mode_from_label(mode_combo.get())
         cfg.setdefault("compute", {})["mode"] = mode
         save_config(cfg)
         state["compute"].bind(cfg, log)
@@ -7845,9 +8564,9 @@ def run_gui():
         refresh_compute_label()
         if state["pipe"] is not None:
             log("运算方式已改成「%s」。点「停止监听」再「开始监听」（或在「设置… → 工具 →"
-                "算力分配…」里点「应用并重载」）让它生效。" % COMPUTE_MODE_LABELS[mode])
+                "算力分配…」里点「应用并重载」）让它生效。" % compute_mode_label(mode))
         else:
-            log("运算方式已改成「%s」，下次开始监听生效。" % COMPUTE_MODE_LABELS[mode])
+            log("运算方式已改成「%s」，下次开始监听生效。" % compute_mode_label(mode))
 
     mode_combo.bind("<<ComboboxSelected>>", on_mode_change)
 
@@ -7986,9 +8705,50 @@ def run_gui():
     # 日志框最后 pack：吃掉剩余高度，控件区固定在窗口上方
     log_box.pack(fill="both", expand=True, padx=12, pady=(0, 10))
 
+    def align_form_labels(panel, columns=(0, 2, 4), base=7):
+        """按译文实际像素宽重设「表单左侧名称」的字符宽。
+
+        tk.Label(width=N) 是字符数，中文 4 个字配 7 刚好，换成德文/俄文这种长词
+        就会被切掉半截。这里按该列最长的一条文字算需要多少字符宽，统一对齐。
+        """
+        import tkinter.font as tkfont
+        try:
+            unit = max(1.0, float(tkfont.Font(font=FONT_FORM).measure("0")))
+        except Exception:
+            unit = 8.0
+        for col in columns:
+            labels = []
+            for w in panel.grid_slaves(column=col):
+                if w.winfo_class() not in ("Label", "TLabel"):
+                    continue
+                try:
+                    if int(w.grid_info().get("columnspan", 1)) > 1:
+                        continue      # 跨列的长说明文字不参与对齐
+                except Exception:
+                    pass
+                labels.append(w)
+            if not labels:
+                continue
+            width = base
+            for w in labels:
+                try:
+                    width = max(width, int(tkfont.Font(
+                        font=(w.cget("font") or FONT_FORM)).measure(
+                            str(w.cget("text"))) / unit) + 3)
+                except Exception:
+                    continue
+            for w in labels:
+                try:
+                    w.configure(width=width)
+                except Exception:
+                    pass
+
+    align_form_labels(ctrl_panel, (0, 2, 4))
+    align_form_labels(ocr_panel, (0,))
+
     def refresh_ocr_engine_combo():
         choices = engine_choices(cfg, "ocr")
-        follow_label = "跟随语音翻译（%s）" % engine_label_of(cfg)
+        follow_label = tr_text("跟随语音翻译（%s）") % tr_text(engine_label_of(cfg))
         pairs = {follow_label: ""}
         for label, eid, _clean in choices:
             pairs[label] = eid
@@ -8139,7 +8899,7 @@ def run_gui():
             state["got_text"] = True
             append_final(en, zh, lang, prob)
             state["last_lang"] = lang
-            log("[%s] %s  →  %s" % (lang_name(lang), en, zh or "（仅原文）"))
+            log("[%s] %s  →  %s" % (lang_display(lang), en, zh or "（仅原文）"))
             refresh_level()
 
     def install_asr_quiet(key):
@@ -8846,7 +9606,7 @@ def run_gui():
                 if len(shown) > 120:
                     shown = shown[:120] + "…"
                 log("[屏幕·%s] %s%s（%.1fs）"
-                    % (lang_name(lang), shown, "（仅原文）" if not zh else "",
+                    % (lang_display(lang), shown, "（仅原文）" if not zh else "",
                        time.time() - t0))
                 schedule_ocr_release()
             _ui(done)
@@ -9168,7 +9928,7 @@ def run_gui():
             tk.Radiobutton(mf, text=COMPUTE_MODE_LABELS[m], variable=mode_var,
                            value=m, anchor="w").grid(row=i // 2, column=i % 2,
                                                      sticky="w", padx=4, pady=1)
-        tk.Label(mf, justify="left", fg="#666",
+        tk.Label(mf, justify="left", fg="#666", anchor="w", wraplength=700,
                  text="自动：有可用显卡就用，没有就 CPU。\n"
                       "仅 CPU：完全不占显存，适合一边玩大型游戏。\n"
                       "仅显卡：识别、翻译都放显卡，速度最快、显存占用也最大。\n"
@@ -9182,13 +9942,12 @@ def run_gui():
         for r, (key, label) in enumerate(COMPUTE_STAGES):
             tk.Label(stf, text=label).grid(row=r, column=0, sticky="w", padx=4, pady=2)
             v = tk.StringVar(
-                value=DEVICE_LABELS.get(cur.get("%s_device" % key, "auto"),
-                                        DEVICE_LABELS["auto"]))
+                value=device_label(cur.get("%s_device" % key, "auto")))
             ttk.Combobox(stf, width=18, state="readonly", textvariable=v,
-                         values=[DEVICE_LABELS[k] for k in ("auto", "cpu", "gpu")]
+                         values=[device_label(k) for k in ("auto", "cpu", "gpu")]
                          ).grid(row=r, column=1, sticky="w", padx=6, pady=2)
             stage_vars[key] = v
-        tk.Label(stf, justify="left", fg="#666",
+        tk.Label(stf, justify="left", fg="#666", anchor="w", wraplength=700,
                  text="例：识别选「显卡」、翻译选「CPU」，就是让两边同时干活；\n"
                       "自动检测语种时「语种识别」那点计算很小，放 CPU 更划算。"
                  ).grid(row=len(COMPUTE_STAGES), column=0, columnspan=2,
@@ -9210,14 +9969,23 @@ def run_gui():
         gpu_cb.current(sel if gpus else 0)
         BE_LABELS = {"auto": "自动", "cuda": "CUDA", "vulkan": "Vulkan", "cpu": "CPU"}
         BE_BY_LABEL = dict((v, k) for k, v in BE_LABELS.items())
+
+        def be_label(code):
+            return tr_text(BE_LABELS.get(code, code))
+
+        def be_from_label(label):
+            for code in BE_LABELS:
+                if tr_text(BE_LABELS[code]) == label:
+                    return code
+            return BE_BY_LABEL.get(label, "auto")
+
         tk.Label(gf, text="GGUF 翻译后端").grid(row=1, column=0, sticky="w",
                                                 padx=4, pady=(6, 2))
-        be_var = tk.StringVar(
-            value=BE_LABELS.get(cur.get("llama_backend", "auto"), "自动"))
+        be_var = tk.StringVar(value=be_label(cur.get("llama_backend", "auto")))
         ttk.Combobox(gf, width=18, state="readonly", textvariable=be_var,
-                     values=[BE_LABELS[k] for k in ("auto", "cuda", "vulkan", "cpu")]
+                     values=[be_label(k) for k in ("auto", "cuda", "vulkan", "cpu")]
                      ).grid(row=1, column=1, sticky="w", padx=6, pady=(6, 2))
-        tk.Label(gf, justify="left", fg="#666",
+        tk.Label(gf, justify="left", fg="#666", anchor="w", wraplength=700,
                  text="显存加速目前走 NVIDIA CUDA；其它显卡可用 Vulkan 跑 GGUF 翻译"
                       "（识别/离线翻译仍用 CPU）。"
                  ).grid(row=2, column=0, columnspan=2, sticky="w", padx=4, pady=(4, 0))
@@ -9229,11 +9997,11 @@ def run_gui():
 
         def mb_fmt(v):
             v = int(float(v))
-            return "自动" if v <= 0 else "%d MB" % v
+            return tr_text("自动") if v <= 0 else "%d MB" % v
 
         def thread_fmt(v):
             v = int(float(v))
-            return "自动" if v <= 0 else "%d 线程" % v
+            return tr_text("自动") if v <= 0 else (tr_text("%d 线程") % v)
 
         def add_slider(row, label, key, frm, to, step, fmt):
             tk.Label(rf, text=label).grid(row=row, column=0, sticky="w", padx=4, pady=1)
@@ -9259,7 +10027,7 @@ def run_gui():
         tk.Checkbutton(rf, text="翻译和识别并行（CPU+显卡 同时用时更快；卡顿时可关掉）",
                        variable=parallel_var, anchor="w").grid(
             row=6, column=0, columnspan=3, sticky="w", padx=4, pady=(4, 0))
-        tk.Label(rf, justify="left", fg="#666",
+        tk.Label(rf, justify="left", fg="#666", anchor="w", wraplength=700,
                  text="显存上限「自动」= 空闲显存 − 给其它程序留的部分；设小可保证游戏不卡。\n"
                       "预占用 = 先占住这段显存/内存，模型加载时会临时让出来，避免被别的程序抢走。\n"
                       "内存上限是软上限：超过只在日志里提醒，不会强行结束进程。"
@@ -9273,12 +10041,12 @@ def run_gui():
             new = dict(cur)
             new["mode"] = mode_var.get()
             for key, _label in COMPUTE_STAGES:
-                new["%s_device" % key] = DEVICE_BY_LABEL.get(
-                    stage_vars[key].get(), "auto")
+                new["%s_device" % key] = device_from_label(
+                    stage_vars[key].get())
             for key, var in res.items():
                 new[key] = int(var.get())
             new["mt_parallel"] = bool(parallel_var.get())
-            new["llama_backend"] = BE_BY_LABEL.get(be_var.get(), "auto")
+            new["llama_backend"] = be_from_label(be_var.get())
             idx = gpu_cb.current()
             new["gpu_index"] = gpus[idx]["index"] if 0 <= idx < len(gpus) else 0
             return new
@@ -9288,9 +10056,9 @@ def run_gui():
             save_config(cfg)
             c.bind(cfg, log)
             c.invalidate()
-            mode_combo.set(COMPUTE_MODE_LABELS[cfg["compute"]["mode"]])
+            mode_combo.set(compute_mode_label(cfg["compute"]["mode"]))
             refresh_compute_label()
-            log("算力设置已保存：%s" % COMPUTE_MODE_LABELS[cfg["compute"]["mode"]])
+            log("算力设置已保存：%s" % compute_mode_label(cfg["compute"]["mode"]))
             if reload_now and state["pipe"] is not None:
                 log("正在按新的算力设置重新加载模型（字幕会短暂中断）…")
                 restart_listening()
@@ -9303,7 +10071,7 @@ def run_gui():
             save_config(cfg)
             c.bind(cfg, log)
             c.invalidate()
-            mode_combo.set(COMPUTE_MODE_LABELS["auto"])
+            mode_combo.set(compute_mode_label("auto"))
             refresh_compute_label()
             log("算力设置已恢复默认（自动 / 不预占用）。")
             close()
@@ -9365,6 +10133,17 @@ def run_gui():
                  text="提示：改完「应用并重载」后，识别/翻译模型会按新设置重新加载"
                       "（正在监听时会中断一两秒）。显存不够时程序会自动退回 CPU 并在日志里说明原因。"
                  ).pack(fill="x", padx=16, pady=(0, 10))
+
+        # 译文比中文长：按内容自适应窗口大小，别把按钮和说明挤出窗口
+        try:
+            win.update_idletasks()
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            w = min(max(win.winfo_reqwidth(), 820), sw - 80)
+            h = min(max(win.winfo_reqheight(), 640), sh - 110)
+            win.geometry("%dx%d" % (w, h))
+            win.minsize(min(820, w), 620)
+        except Exception:
+            pass
 
         def tick():
             try:
@@ -9454,8 +10233,8 @@ def run_gui():
         set_ocr_topmost(False)
         tk.Label(win, text="留空 = 沿用「共用」设置。语音字幕和屏幕取词可以各用各的服务商 / 模型 / 密钥；"
                             "只要选的是「云端翻译」就按对应这一列生效。",
-                 fg="#666", justify="left").grid(row=0, column=0, columnspan=4,
-                                                 sticky="w", padx=12, pady=(10, 6))
+                 fg="#666", justify="left", anchor="w", wraplength=940).grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=12, pady=(10, 6))
         heads = ("项目", "共用（默认）", "语音字幕", "屏幕取词")
         for c, text in enumerate(heads):
             tk.Label(win, text=text, fg="#333",
@@ -9470,7 +10249,7 @@ def run_gui():
                                           padx=12, pady=4)
             for c, prefix in ((1, ""), (2, "voice_"), (3, "ocr_")):
                 v = tk.StringVar(value=str(cfg.get(prefix + key, "")))
-                e = tk.Entry(win, textvariable=v, width=36 if c == 1 else 32,
+                e = tk.Entry(win, textvariable=v, width=30 if c == 1 else 26,
                              show=show)
                 e.grid(row=r, column=c, sticky="w", padx=6, pady=4)
                 vars_[(prefix or "shared", key)] = v
@@ -9478,8 +10257,8 @@ def run_gui():
                             "或者一边云端、一边本地，互不影响。\n"
                             "取词翻译选「跟随语音」时翻译方式跟随语音；取词列填了的云端字段仍然优先，"
                             "清空后才完全沿用语音/共用。",
-                 fg="#888", justify="left").grid(row=5, column=0, columnspan=4,
-                                                 sticky="w", padx=12, pady=(6, 4))
+                 fg="#888", justify="left", anchor="w", wraplength=940).grid(
+            row=5, column=0, columnspan=4, sticky="w", padx=12, pady=(6, 4))
 
         def close():
             try:
@@ -9515,6 +10294,17 @@ def run_gui():
         bt.grid(row=6, column=0, columnspan=4, sticky="e", padx=12, pady=(10, 8))
         ttk.Button(bt, text="取消", command=close).pack(side="right")
         ttk.Button(bt, text="保存", command=save).pack(side="right", padx=8)
+
+        # 译文比中文长：按内容自适应宽度，字段和说明别挤出窗口
+        try:
+            win.update_idletasks()
+            sw = win.winfo_screenwidth()
+            w = min(max(win.winfo_reqwidth(), 900), sw - 80)
+            h = min(max(win.winfo_reqheight(), 340), win.winfo_screenheight() - 110)
+            win.geometry("%dx%d" % (w, h))
+            win.minsize(min(900, w), 320)
+        except Exception:
+            pass
         win.protocol("WM_DELETE_WINDOW", close)
 
     def open_settings():
@@ -9628,8 +10418,12 @@ def run_gui():
                 return int(round(v))
             return round(v, 2)
 
-        def add_slider(parent, row, label, var, lo, hi, step, fmt, on_change=None):
-            """一行滑杆：名称 | 滑杆 | 实时数值。数值单独一列，免得靠猜。"""
+        def add_slider(parent, row, label, var, lo, hi, step, fmt, on_change=None,
+                       note=None):
+            """一行滑杆：名称 | 滑杆 | 实时数值。数值单独一列，免得靠猜。
+
+            note 是跟在数值右边的红字提醒（太长会自动折行），标「这个值别乱调」。
+            """
             add_label(parent, row, label)
             value = tk.Label(parent, text=fmt(snap(var, lo, hi, step)), font=FONT,
                              fg="#1a73e8", bg=bg, width=9, anchor="w")
@@ -9647,7 +10441,53 @@ def run_gui():
             ttk.Scale(parent, from_=lo, to=hi, orient="horizontal", variable=var,
                       length=360, command=changed).grid(
                 row=row, column=1, sticky="w", padx=(8, 8), pady=6)
+            if note:
+                # 提醒单独占一列（不跟数值挤在一起）：窗口拉宽时它跟着数值走，
+                # 不会被滑杆顶到别处
+                tk.Label(parent, text=note, font=FONT_S, fg="#c5221f", bg=bg,
+                         anchor="w", justify="left", wraplength=170).grid(
+                    row=row, column=3, sticky="w", padx=(10, 0))
             return row + 1
+
+        # ================================================== 界面语言
+        tab_ui = new_tab("界面")
+        row = 0
+        row = add_section(tab_ui, row, "界面语言")
+        ui_choices = ui_language_choices()
+        UI_CODE_BY_LABEL = dict((label, code) for code, label in ui_choices)
+        UI_LABEL_BY_CODE = dict((code, label) for code, label in ui_choices)
+        cur_ui = str(cfg.get("ui_lang") or UI_LANG_AUTO)
+        ui_lang_var = tk.StringVar(
+            value=UI_LABEL_BY_CODE.get(normalize_lang_code(cur_ui) or cur_ui,
+                                       ui_choices[0][1]))
+        add_label(tab_ui, row, "语言")
+        ui_combo = ttk.Combobox(tab_ui, width=34, state="readonly",
+                                textvariable=ui_lang_var,
+                                values=[label for _code, label in ui_choices])
+        ui_combo.grid(row=row, column=1, columnspan=2, sticky="w",
+                      padx=(8, 0), pady=4)
+        row += 1
+        ui_info_lbl = tk.Label(tab_ui, text="", font=FONT_S, fg="#6b7280",
+                               bg=bg, anchor="w", justify="left", wraplength=560)
+        ui_info_lbl.grid(row=row, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        row += 1
+
+        def refresh_ui_info(*_a):
+            code = UI_CODE_BY_LABEL.get(ui_lang_var.get(), UI_LANG_AUTO)
+            ui_info_lbl.configure(text=i18n_locale_hint(code))
+        ui_combo.bind("<<ComboboxSelected>>", refresh_ui_info)
+        refresh_ui_info()
+
+        row = add_hint(tab_ui, row,
+                       "「跟随系统」按 Windows 的显示语言自动选；这里只改本程序的界面，"
+                       "不影响识别、翻译用的语种。\n"
+                       "保存后界面会用新语言重建一次（正在监听会先停止）。语言包在 "
+                       "locales 目录里，没翻到的条目自动回退英文。")
+        ui_dir_row = tk.Frame(tab_ui, bg=bg)
+        ui_dir_row.grid(row=row, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Button(ui_dir_row, text="打开语言包目录",
+                   command=lambda: open_locale_dir()).pack(side="left")
+        row += 1
 
         # ================================================== 字幕显示
         tab_sub = new_tab("字幕显示")
@@ -9698,11 +10538,13 @@ def run_gui():
         row = add_slider(tab_sub, row, "窗口高度", oh_var, 100, 800, 10,
                          lambda v: "%d px" % v, preview_size)
         row = add_slider(tab_sub, row, "底板透明度", oa_var, 0.0, 1.0, 0.01,
-                         lambda v: "%.2f" % v, preview_panel)
+                         lambda v: "%.2f" % v, preview_panel,
+                         note="不建议为0，否则会有\n滚轮无法上下滑动的bug")
         row = add_slider(tab_sub, row, "文字透明度", ta_var, 0.2, 1.0, 0.01,
                          lambda v: "%.2f" % v, preview_text)
         row = add_hint(tab_sub, row,
-                       "两个透明度互不影响：底板拖到 0.00 就是完全不要底板；"
+                       "两个透明度互不影响：底板越接近 0 越透明，想要几乎全透明用 0.01"
+                       "（别用 0.00）；"
                        "文字拖到 1.00 时底板再透明，字也是实心的。\n"
                        "字幕窗的宽度和位置直接在屏幕上拖（右下角 ◢ 改大小），程序会自动记住。")
         row = add_section(tab_sub, row, "历史记录")
@@ -9746,17 +10588,15 @@ def run_gui():
         # ================================================== 屏幕取词
         tab_ocr = new_tab("屏幕取词")
         ocr_engine_var = tk.StringVar(
-            value=OCR_BACKEND_LABELS.get(cfg.get("ocr_engine", "ppocr"),
-                                         OCR_BACKEND_LABELS["ppocr"]))
+            value=ocr_backend_label(cfg.get("ocr_engine", "ppocr")))
         ocr_lang_var = tk.StringVar(
-            value=OCR_LANG_LABELS.get(cfg.get("ocr_lang", "auto"),
-                                      OCR_LANG_LABELS["auto"]))
+            value=ocr_lang_label(cfg.get("ocr_lang", "auto")))
         row = 0
         row = add_section(tab_ocr, row, "取词引擎")
         add_label(tab_ocr, row, "引擎")
         ttk.Combobox(tab_ocr, width=34, state="readonly",
                      textvariable=ocr_engine_var,
-                     values=[label for _code, label in OCR_BACKEND_OPTIONS]).grid(
+                     values=[tr_text(label) for _code, label in OCR_BACKEND_OPTIONS]).grid(
             row=row, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=4)
         row += 1
         row = add_hint(tab_ocr, row,
@@ -9767,7 +10607,7 @@ def run_gui():
         add_label(tab_ocr, row, "语种")
         ttk.Combobox(tab_ocr, width=26, state="readonly",
                      textvariable=ocr_lang_var,
-                     values=[label for _code, label in OCR_LANG_OPTIONS]).grid(
+                     values=[tr_text(label) for _code, label in OCR_LANG_OPTIONS]).grid(
             row=row, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=4)
         row += 1
         row = add_hint(tab_ocr, row,
@@ -10011,7 +10851,8 @@ def run_gui():
                     "已填" if str(cfg.get("cloud_api_key") or "").strip() else "未填",
                     key_state("voice_"), key_state("ocr_")))
                 asr_lbl.configure(text="%s ｜ Key %s" % (
-                    asr["model"], "已填" if asr["key"] else "未填"))
+                    asr["model"],
+                    tr_text("已填") if asr["key"] else tr_text("未填")))
             except Exception:
                 pass
 
@@ -10020,6 +10861,11 @@ def run_gui():
             refresh_cloud_labels()
 
         refresh_status()
+
+        # 译文比中文长：按每列最长的名称重设标签宽度，长词不会被切掉
+        for _tab in (tab_ui, tab_sub, tab_audio, tab_ocr, tab_hk,
+                     tab_cloud, tab_tools):
+            align_form_labels(_tab, (0,), base=12)
 
         # ================================================== 保存 / 取消
         def stop_recorder():
@@ -10055,8 +10901,8 @@ def run_gui():
             sens_var.set(DEFAULT_CONFIG["sensitivity"])
             lid_var.set(bool(DEFAULT_CONFIG["lid"]))
             preview_var.set(bool(DEFAULT_CONFIG["preview"]))
-            ocr_engine_var.set(OCR_BACKEND_LABELS[DEFAULT_CONFIG["ocr_engine"]])
-            ocr_lang_var.set(OCR_LANG_LABELS[DEFAULT_CONFIG["ocr_lang"]])
+            ocr_engine_var.set(ocr_backend_label(DEFAULT_CONFIG["ocr_engine"]))
+            ocr_lang_var.set(ocr_lang_label(DEFAULT_CONFIG["ocr_lang"]))
             reset_hotkeys()
             preview_font()
             preview_size()
@@ -10099,10 +10945,12 @@ def run_gui():
             cfg["overlay_alpha"] = snap(oa_var, 0.0, 1.0, 0.01)
             cfg["text_alpha"] = snap(ta_var, 0.2, 1.0, 0.01)
             cfg["history_limit"] = snap(hl_var, 50, 3000, 50)
-            cfg["ocr_lang"] = OCR_LANG_BY_LABEL.get(ocr_lang_var.get(), "auto")
-            cfg["ocr_engine"] = OCR_BACKEND_BY_LABEL.get(
-                ocr_engine_var.get(), "ppocr")
+            cfg["ocr_lang"] = ocr_lang_from_label(ocr_lang_var.get())
+            cfg["ocr_engine"] = ocr_backend_from_label(ocr_engine_var.get())
             cfg["hotkeys"] = new_hks
+            new_ui_lang = UI_CODE_BY_LABEL.get(ui_lang_var.get(), UI_LANG_AUTO)
+            ui_lang_changed = new_ui_lang != (cfg.get("ui_lang") or UI_LANG_AUTO)
+            cfg["ui_lang"] = new_ui_lang
             apply_sub_fonts()
             apply_text_alpha()
             w_now = ov.winfo_width()
@@ -10131,6 +10979,10 @@ def run_gui():
             refresh_ocr_buttons()
             finish_close()
             log("设置已保存")
+            if ui_lang_changed:
+                # 换界面语言要重建整套控件；正在监听会先停下（配置已经存好了）
+                log("界面语言已切换，正在用新语言重建界面…")
+                restart_ui()
 
         def on_escape(_evt=None):
             # 正在录制时第一下 Esc 只取消录制，再按一下才关窗口
@@ -10244,9 +11096,28 @@ def run_gui():
             outline.destroy()
         except Exception:
             pass
+        try:
+            state["compute"].stop_monitor()     # 重建界面时别把旧监控线程留下来
+        except Exception:
+            pass
         save_overlay_pos()
         save_ocr_geometry()
         root.destroy()
+
+    def restart_ui():
+        """按新配置重建整个界面（切界面语言用）。
+
+        走正常退出流程收尾（停监听、关引擎、注销快捷键、存窗口位置），
+        然后让外层循环再调一次 run_gui()——比在运行中逐控件改文案稳。
+        """
+        state["ui_restart"] = True
+        try:
+            on_close()
+        except Exception:
+            try:
+                root.destroy()
+            except Exception:
+                pass
 
     root.protocol("WM_DELETE_WINDOW", on_close)
 
@@ -10261,8 +11132,8 @@ def run_gui():
         "结果以黄色【屏幕】标记进字幕，和语音字幕分开。"
         % (hk_text("ocr"), hk_text("ocr_pick")))
     _ocr_eng = str(cfg.get("ocr_engine") or "ppocr").lower()
-    log("屏幕取词引擎：%s" % OCR_BACKEND_LABELS.get(
-        _ocr_eng, OCR_BACKEND_LABELS["auto"]))
+    log("屏幕取词引擎：%s" % tr_text(OCR_BACKEND_LABELS.get(
+        _ocr_eng, OCR_BACKEND_LABELS["auto"])))
     if not ocr_backend_ready(_ocr_eng):
         log("注意：当前取词引擎不可用（PP-OCR 需要 onnxruntime/Pillow；"
             "Windows OCR 需要 Windows PowerShell 5.1）。")
@@ -10283,7 +11154,7 @@ def run_gui():
 
     # 先放一条占位提示，确保正文区域有内容可绘制
     subs.configure(state="normal")
-    insert_mixed("等待语音…  点上方「开启监听」开始", "en", "en_cjk")
+    insert_mixed(tr_text("等待语音…  点上方「开启监听」开始"), "en", "en_cjk")
     subs.insert("end", "\n", "en")
     subs.configure(state="disabled")
 
@@ -10312,6 +11183,7 @@ def run_gui():
     root.after(700, backdrop_watchdog)
 
     root.mainloop()
+    return bool(state.get("ui_restart"))
 
 
 # ---------------------------------------------------------------- 自检
@@ -10591,6 +11463,92 @@ def selftest_models():
     print("\n自检完成（没有改动任何文件）。")
 
 
+def selftest_i18n():
+    """界面多语言自检：系统语言识别、各语言包完整性、占位符、覆盖率。
+
+    不需要联网和模型，改完语言包随手跑一遍。
+    """
+    print("== 界面多语言自检 ==")
+    sys_code = system_ui_language()
+    print("  系统界面语言：%s（%s）" % (ui_language_name(sys_code), sys_code))
+    print("  语言包目录：%s" % LOCALES_DIR)
+
+    ref_keys = set()
+    keys_file = os.path.join(LOCALES_DIR, "_keys.json")
+    if os.path.isfile(keys_file):
+        try:
+            with open(keys_file, "r", encoding="utf-8") as f:
+                ref_keys = set((json.load(f).get("strings") or {}).keys())
+        except Exception:
+            ref_keys = set()
+    if not ref_keys:
+        try:
+            ref = _read_locale("en")
+            ref_keys = set(ref[0].keys()) if ref else set()
+        except Exception:
+            pass
+    print("  源文案（待翻译条目）：%d 条" % len(ref_keys))
+
+    print("\n  %-8s %-16s %6s %6s %6s  %s"
+          % ("代码", "语言", "条数", "覆盖率", "占位符", "状态"))
+    total_missing = 0
+    for code, name in UI_LANGUAGES:
+        if code == "zh-CN":
+            print("  %-8s %-16s %6s %6s %6s  %s"
+                  % (code, name, "-", "-", "-", "源语言"))
+            continue
+        path = os.path.join(LOCALES_DIR, code + ".json")
+        if not os.path.isfile(path):
+            print("  %-8s %-16s %6d %6s %6s  %s"
+                  % (code, name, 0, "0%", "-", "缺少语言包"))
+            total_missing += 1
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            strings = raw.get("strings") or {}
+        except Exception as e:
+            print("  %-8s %-16s %6s %6s %6s  解析失败：%s"
+                  % (code, name, "-", "-", "-", e))
+            total_missing += 1
+            continue
+        bad = 0
+        empty = 0
+        have = 0
+        for key, val in strings.items():
+            if not isinstance(val, str) or not val.strip():
+                empty += 1
+                continue
+            if _format_count(key) != _format_count(val):
+                bad += 1
+                continue
+            if key in ref_keys:
+                have += 1
+        cover = (100.0 * have / len(ref_keys)) if ref_keys else 0.0
+        note = []
+        if cover < 99.9:
+            note.append("缺 %d 条" % (len(ref_keys) - have))
+        if bad:
+            note.append("占位符异常 %d 条（会被丢弃）" % bad)
+        if empty:
+            note.append("空值 %d 条" % empty)
+        status = "、".join(note) if note else "完整"
+        print("  %-8s %-16s %6d %5.1f%% %6d  %s"
+              % (code, name, len(strings), cover, bad, status))
+
+    print("\n  抽样翻译：")
+    for code in ("en", "zh-TW", "ja", "de", "ru", "ar"):
+        set_ui_language(code)
+        print("    %-6s %-28s | %s"
+              % (code, tr_text("开始监听"), tr_text("模型管理")))
+    set_ui_language(sys_code)
+
+    if total_missing:
+        print("\n  有 %d 个语言缺少语言包；运行时会回退英文。" % total_missing)
+    print("\n自检完成。提示：`python tools/i18n/gui_audit.py de --shots` 可以"
+          "用某个语言真把界面建出来，扫一遍没翻到的中文并截图。")
+
+
 def selftest_gui():
     import tkinter as tk
     r = tk.Tk()
@@ -10739,6 +11697,8 @@ if __name__ == "__main__":
         print("显卡运算可用。" if cuda_ok else "显卡运算仍不可用，请检查上面的错误。")
     elif "--selftest-gui" in sys.argv:
         selftest_gui()
+    elif "--selftest-i18n" in sys.argv:
+        selftest_i18n()
     elif "--selftest-lid" in sys.argv:
         selftest_lid([a for a in sys.argv[1:] if not a.startswith("--")])
     elif "--selftest-ocr" in sys.argv:
@@ -10746,4 +11706,6 @@ if __name__ == "__main__":
     elif "--selftest-cloud-asr" in sys.argv:
         selftest_cloud_asr(next((a for a in sys.argv[1:] if not a.startswith("--")), None))
     else:
-        run_gui()
+        # 换界面语言时 run_gui() 返回 True：清干净后原地重建界面，不用退出程序
+        while run_gui():
+            pass

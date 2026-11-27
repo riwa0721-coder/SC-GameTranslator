@@ -1,0 +1,6 @@
+{
+  "_comment": "人工校订（键=中文原文）。",
+  "strings": {
+    "%s · 全部 %d 层放显卡（预计 %.0f MB / 可用 %d MB）": "%s · toate cele %d straturi pe GPU (estimat %.0f MB / %d MB disponibili)"
+  }
+}

@@ -13,14 +13,11 @@ tools/llama.cpp/
 tools/llama.cpp-cuda/
 tools/llama.cpp-vulkan/
 
-# ---- 发布与签名材料 ----
+# ---- 发布产物 ----
 dist/
-tools/release/out/
-tools/release/.tmp-test/
-# 私钥泄露 = 别人可以冒用你的名字签名，永远别提交
-*.pfx
-*.password.txt
-*.p7s
+
+# ---- 界面语言：生成物（由 tools/i18n/build_catalog.py 重新生成）----
+locales/_keys.json
 
 # ---- Python ----
 __pycache__/

@@ -1,0 +1,7 @@
+{
+  "_comment": "人工校订（键=中文原文）。",
+  "strings": {
+    "  %-50s 无法打开": "  %-50s kan niet worden geopend",
+    "混元MT3 模型下载完成（%.2f GB）": "Hunyuan MT3-model gedownload (%.2f GB)"
+  }
+}

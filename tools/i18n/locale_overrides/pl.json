@@ -1,0 +1,8 @@
+{
+  "_comment": "人工校订（键=中文原文）。",
+  "strings": {
+    "  %-50s 无法打开": "  %-50s nie można otworzyć",
+    "语种识别模型已就绪：VoxLingua107 ECAPA · %d 语种 · %s · %d 线程（%.1fs）": "Model identyfikacji języka gotowy: VoxLingua107 ECAPA · %d języków · %s · %d wątków (%.1fs)",
+    "语音识别模型已加载：%s · %s · %s · %d 线程（%.1fs）": "Model ASR załadowany: %s · %s · %s · %d wątków (%.1fs)"
+  }
+}

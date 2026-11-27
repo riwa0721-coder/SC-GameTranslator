@@ -18,6 +18,7 @@
 - **显卡加速**：「运算方式」可选 自动 / 仅 CPU / 仅显卡 / CPU+显卡 同时；「算力分配…」能按阶段指定设备、限制显存、给游戏留显存。
 - **模型自管理**：内置模型管理窗口，可装卸识别/翻译模型，也能接入自己下载的模型。
 - **云端可选**：可换 Qwen3-ASR-Flash 识别、Qwen-MT 翻译；识别和翻译两条链路可自由组合。
+- **界面多语言**：默认跟随 Windows 显示语言，也能在「设置… → 界面」里手动切换（内置 35 种语言）；只改界面文案，不影响识别/翻译语种。
 
 ## 系统要求
 
@@ -97,6 +98,19 @@ CPU 版 torch 就能跑通，只是 `small` 以上模型在 CPU 上会跟不上�
 
 快捷键都能在「设置… → 快捷键」里改。更多细节（声音来源怎么选、每个选项什么意思、模型怎么换）见 [使用说明.md](使用说明.md)。
 
+## 界面语言
+
+默认跟随 Windows 显示语言（中文系统就是中文）。想固定成某种语言：「设置… → 界面 → 语言」选好，点「保存」，界面会立刻用新语言重建一次（正在监听会先停下）。
+
+![多语言界面：English / Deutsch / 日本語 / العربية](docs/i18n/languages.png)
+
+已内置：简体中文、繁體中文、English、日本語、한국어、Español、Português (Brasil)、Français、Deutsch、Italiano、Русский、Українська、Polski、Čeština、Slovenčina、Magyar、Română、Türkçe、Ελληνικά、Nederlands、Svenska、Dansk、Suomi、Norsk bokmål、Tiếng Việt、ไทย、Bahasa Indonesia、Bahasa Melayu、Filipino、हिन्दी、বাংলা、தமிழ்、العربية、فارسی、עברית。
+
+- 只影响界面文案；识别模型、原文语种、译文语言仍在主界面顶部选。
+- 语言包是 `locales/<代码>.json`，格式 `{"strings": {"中文原文": "译文"}}`；带 `%s` 的条目占位符数量必须一致，缺条目自动回退英文、再回退中文，不会空白或报错。
+- 自检：`python SC-GameTranslator.pyw --selftest-i18n`；补翻译、加语言、跑界面走查见 [locales/README.md](locales/README.md)。
+
+
 ## 配置
 
 - 不用手写配置：界面里改完会自动存到 `config.json`。
@@ -108,8 +122,9 @@ CPU 版 torch 就能跑通，只是 `small` 以上模型在 CPU 上会跟不上�
 
 ```
 SC-GameTranslator/
-├─ SC-GameTranslator.pyw   主程序（单文件，约 1 万行）
+├─ SC-GameTranslator.pyw   主程序（单文件，约 1.1 万行）
 ├─ 启动.bat                    启动器（找 Python、首次自动装依赖、启动）
+├─ locales\                    界面语言包（JSON，可按语言增删；缺了会回退中文/英文）
 ├─ config.example.json         配置样例
 ├─ requirements.txt            依赖清单（torch 单独装，见上）
 ├─ 使用说明.md                 完整手册
@@ -118,11 +133,10 @@ SC-GameTranslator/
 ├─ appdata\                    运行时数据与日志（不入库）
 ├─ tools\
 │  ├─ llama.cpp\               GGUF 翻译后端
-│  ├─ llama.cpp-cuda\          CUDA 运行库（按需下载）
-│  └─ release\                 发布打包与开发者签名脚本
+│  └─ llama.cpp-cuda\          CUDA 运行库（按需下载）
 └─ docs\
    ├─ settings-ui\             界面截图
-   └─ 发布与签名.md            发布流程、代码签名说明
+   └─ i18n\                    多语言界面截图
 ```
 
 ## 自检
@@ -143,16 +157,9 @@ python SC-GameTranslator.pyw --selftest-cloud-asr 1.wav
 
 默认全程离线，不联网、不需要密钥。联网只发生在你主动启用云端功能，或首次下载模型时。数据处理细节见 [SECURITY.md](SECURITY.md)。
 
-## 发布与签名
+## 发布
 
-维护者用 `tools\release\` 下的脚本打发布包并做开发者签名：
-
-```powershell
-cd tools\release
-.\New-Release.ps1 -Version 0.1.0 -Pfx .\out\certs\dev-signing.pfx -PfxPassword '<密码>'
-```
-
-关于「为什么 Windows 会提示未知发布者」「自签名证书能做到什么、做不到什么」「用户怎么验签」，见 [docs/发布与签名.md](docs/发布与签名.md)。
+维护者手动发布：先更新 `APP_VERSION`，确认 `--selftest`、`--selftest-models`、`--selftest-gui`、`--selftest-i18n` 通过，再把源码打成 zip（不要带 `libs\`、`models\`、`appdata\`、`config.json`，**要带 `locales\`**），生成 `SHA256SUMS.txt` 后一起上传到 GitHub Releases。
 
 ## 参与贡献
 

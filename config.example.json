@@ -1,6 +1,7 @@
 {
   "device_id": "",
   "device_name": "",
+  "ui_lang": "auto",
   "model_size": "small",
   "src_lang": "auto",
   "target_lang": "zh",
