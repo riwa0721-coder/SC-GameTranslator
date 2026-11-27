@@ -1,0 +1,30 @@
+# 运行时依赖。安装到 libs/ 目录（程序启动时会把 libs/ 加进 sys.path）：
+#   python -m pip install -r requirements.txt --target libs
+# 或者直接双击「安装依赖.bat」。
+#
+# 这里不写 torch：CPU 版和 CUDA 版要装不同发行包，见下面的说明和 README。
+#   CPU：python -m pip install torch --index-url https://download.pytorch.org/whl/cpu --target libs
+#   GPU：python -m pip install torch --index-url https://download.pytorch.org/whl/cu132 --target libs
+
+numpy==2.5.5
+pillow==13.0.0
+psutil==7.2.2
+soundcard==0.4.6
+sentencepiece==0.2.3
+
+# 语音识别
+ctranslate2==4.9.1
+faster-whisper==1.2.1
+av==19.0.2
+
+# 本地翻译（Hunyuan-MT / NLLB 等 GGUF 走 llama.cpp 子进程，不需要额外 Python 包；
+# Argos 离线翻译包需要 argostranslate）
+argostranslate==1.11.0
+transformers==5.24.1
+accelerate==1.16.0
+safetensors==0.8.0
+tokenizers==0.23.3
+huggingface_hub==2.4.0
+
+# PP-OCR 屏幕取词
+onnxruntime==1.32.0

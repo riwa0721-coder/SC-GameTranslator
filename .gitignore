@@ -7,6 +7,12 @@ models/
 libs/
 .torch-cpu-backup/
 
+# llama.cpp 后端是程序运行时从 ggml-org/llama.cpp releases 下载的（--install-gpu-runtime），
+# 合计约 1.4GB，其中 ggml-cuda.dll 单个就 733MB，超过 GitHub 的 100MB 单文件硬限制
+tools/llama.cpp/
+tools/llama.cpp-cuda/
+tools/llama.cpp-vulkan/
+
 # ---- 发布与签名材料 ----
 dist/
 tools/release/out/

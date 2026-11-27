@@ -1,0 +1,110 @@
+name: Release
+
+# 推 v* 标签（或手动触发）时：打干净源码包 → 生成 SHA-256 → 配置了签名 Secrets 就签名 → 发 Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 0.1.0，需与程序里的 APP_VERSION 一致）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
+  SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 确定版本号
+        id: ver
+        shell: powershell
+        run: |
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+              $v = '${{ inputs.version }}'.Trim()
+          } else {
+              $v = '${{ github.ref_name }}'.Trim()
+              if ($v.StartsWith('v')) { $v = $v.Substring(1) }
+          }
+          if ($v -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.\-]+)?$') {
+              throw "版本号不合法：'$v'（应形如 0.1.0，与程序里的 APP_VERSION 一致）"
+          }
+          Write-Host "发布版本：$v"
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 打发布包
+        shell: powershell
+        run: |
+          .\tools\release\New-Release.ps1 -Version '${{ steps.ver.outputs.version }}'
+
+      - name: 签名
+        if: ${{ env.SIGNING_PFX_BASE64 != '' }}
+        shell: powershell
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
+          try {
+              .\tools\release\Sign-Artifacts.ps1 -Path .\dist\*.zip, .\dist\SHA256SUMS.txt `
+                  -Pfx $pfx -PfxPassword $env:SIGNING_PFX_PASSWORD
+              .\tools\release\Sign-Artifacts.ps1 -Path .\dist\*.zip, .\dist\SHA256SUMS.txt `
+                  -Verify -Pfx $pfx -PfxPassword $env:SIGNING_PFX_PASSWORD
+          } finally {
+              Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: 未配置签名 Secrets 时的提示
+        if: ${{ env.SIGNING_PFX_BASE64 == '' }}
+        shell: powershell
+        run: |
+          Write-Host '::warning::没有配置 SIGNING_PFX_BASE64，本次只打包含、不签名。见 docs/发布与签名.md 第 8 节。'
+
+      - name: 校验哈希清单与压缩包一致
+        shell: powershell
+        run: |
+          $zip = Get-ChildItem .\dist\*.zip | Select-Object -First 1
+          if (-not $zip) { throw 'dist 里没有压缩包' }
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = Get-Content .\dist\SHA256SUMS.txt -Raw
+          if ($manifest -notmatch [regex]::Escape($hash)) {
+              throw "SHA256SUMS.txt 与 $($zip.Name) 不匹配"
+          }
+          Write-Host "哈希校验通过：$hash"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.ver.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            dist/*.p7s
+          if-no-files-found: error
+
+      - name: 创建 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $assets = @(Get-ChildItem .\dist -File |
+              Where-Object { $_.Extension -in '.zip', '.txt', '.p7s' } |
+              ForEach-Object { $_.FullName })
+          if (-not $assets) { throw '没有可上传的产物' }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+              gh release upload $tag @assets --clobber
+          } else {
+              gh release create $tag @assets --title $tag --generate-notes
+          }
