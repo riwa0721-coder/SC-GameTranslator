@@ -73,6 +73,70 @@ MAX_SPEECH_MS = 8000    # 一句话最长切分，保证字幕持续滚动
 CONFIG_PATH = os.path.join(BASE, "config.json")
 MODELS_DIR = os.path.join(BASE, "models")
 
+# ---- 下载中断与进度 ---------------------------------------------------------
+# 全局取消标志：模型下载时用户点「取消下载」就置位，_download_file 在下一个
+# 数据块处退出并删掉 .part 半截文件。用计数器判断"当前有没有下载在跑"，
+# 这样界面能决定要不要显示取消按钮，也能让卸载操作先等下载真正停下。
+_DOWNLOAD_CANCEL = threading.Event()
+_DOWNLOAD_STATE = {"active": 0}
+_DOWNLOAD_LOCK = threading.Lock()
+
+
+class DownloadCancelled(Exception):
+    """用户主动取消下载（不是错误，界面里按"已取消"处理）。"""
+
+
+def download_active():
+    with _DOWNLOAD_LOCK:
+        return _DOWNLOAD_STATE["active"] > 0
+
+
+def cancel_downloads():
+    """请求取消进行中的下载；没有下载在跑时什么也不做。"""
+    with _DOWNLOAD_LOCK:
+        if _DOWNLOAD_STATE["active"] > 0:
+            _DOWNLOAD_CANCEL.set()
+
+
+def wait_downloads(timeout=10.0):
+    """等所有下载退出（给卸载/退出程序用），返回是否已全部停下。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not download_active():
+            return True
+        time.sleep(0.1)
+    return not download_active()
+
+
+def _download_begin():
+    with _DOWNLOAD_LOCK:
+        # 从"零个下载"起步时清掉上次的取消标记，避免误伤新任务
+        if _DOWNLOAD_STATE["active"] == 0:
+            _DOWNLOAD_CANCEL.clear()
+        _DOWNLOAD_STATE["active"] += 1
+
+
+def _download_end():
+    with _DOWNLOAD_LOCK:
+        _DOWNLOAD_STATE["active"] = max(0, _DOWNLOAD_STATE["active"] - 1)
+        if _DOWNLOAD_STATE["active"] == 0:
+            _DOWNLOAD_CANCEL.clear()
+
+
+def _fmt_speed(bytes_per_sec):
+    if bytes_per_sec >= 1048576:
+        return "%.1f MB/s" % (bytes_per_sec / 1048576)
+    return "%.0f KB/s" % (bytes_per_sec / 1024)
+
+
+def _fmt_remain(secs):
+    secs = int(max(0, secs))
+    if secs >= 3600:
+        return "%d 小时 %d 分" % (secs // 3600, (secs % 3600) // 60)
+    if secs >= 60:
+        return "%d 分 %d 秒" % (secs // 60, secs % 60)
+    return "%d 秒" % secs
+
 MODEL_REPOS = {
     "tiny.en": "Systran/faster-whisper-tiny.en",
     "base.en": "Systran/faster-whisper-base.en",
@@ -2201,25 +2265,47 @@ def _path_size(path):
     return total
 
 
-def _remove_path(path):
-    """删除文件或目录（Windows 上只读/占用时尽力补救）。"""
-    if not os.path.exists(path):
-        return
-    if os.path.isdir(path):
-        def onerror(func, p, _exc):
-            try:
-                os.chmod(p, stat.S_IWRITE)
-                func(p)
-            except Exception:
-                pass
+def _remove_path(path, retries=5):
+    """删除文件或目录（Windows 上只读/被占用时重试几次）。删干净返回 True。
 
-        shutil.rmtree(path, onerror=onerror)
-    else:
+    下载过程中 .part 文件是打开着的，直接删会失败；调用方应先用
+    cancel_downloads() + wait_downloads() 让写文件的线程松手。
+    """
+    if not os.path.exists(path):
+        return True
+    for attempt in range(max(1, retries)):
         try:
-            os.remove(path)
-        except PermissionError:
-            os.chmod(path, stat.S_IWRITE)
-            os.remove(path)
+            if os.path.isdir(path):
+                # 先把只读属性去掉，rmtree 才不会因为个别文件半途而废
+                for root, _dirs, files in os.walk(path):
+                    for name in files:
+                        try:
+                            os.chmod(os.path.join(root, name), stat.S_IWRITE)
+                        except OSError:
+                            pass
+
+                def onerror(func, p, _exc):
+                    try:
+                        os.chmod(p, stat.S_IWRITE)
+                        func(p)
+                    except Exception:
+                        pass
+
+                shutil.rmtree(path, onerror=onerror)
+            else:
+                try:
+                    os.remove(path)
+                except PermissionError:
+                    os.chmod(path, stat.S_IWRITE)
+                    os.remove(path)
+        except OSError:
+            if attempt == max(1, retries) - 1:
+                break
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        if not os.path.exists(path):
+            return True
+    return not os.path.exists(path)
 
 
 def removed_model_ids():
@@ -2598,6 +2684,8 @@ def download_whisper_model(ent, log=print):
             if os.path.getsize(dst) >= 512:
                 vocab_ok = True
                 break
+        except DownloadCancelled:
+            raise
         except Exception as e:
             log("  没有 %s（%s）" % (name, e))
     if not vocab_ok:
@@ -2609,6 +2697,8 @@ def download_whisper_model(ent, log=print):
         try:
             _download_file("https://hf-mirror.com/%s/resolve/main/%s"
                            % (repo, "preprocessor_config.json"), dst, log, timeout=180)
+        except DownloadCancelled:
+            raise
         except Exception as e:
             log("  可选文件 preprocessor_config.json 跳过（%s）" % e)
     if not whisper_dir_ready(target):
@@ -2702,36 +2792,60 @@ def ensure_nllb(log=print):
     return target
 
 
-def _download_file(url, dst, log=print, timeout=120):
-    """带进度的下载（先写 .part，成功后再改名，避免半截文件被当成完整模型）。"""
+def _download_file(url, dst, log=print, timeout=30):
+    """带进度、测速和中断的下载：先写 .part，成功后再改名。
+
+    - 每收一块检查一次取消标志（cancel_downloads() 置位），取消后删掉半截文件；
+    - timeout 是「多久收不到数据就放弃」，调用方据此决定要不要换下一个源；
+    - 日志带速度和剩余时间，慢的时候能分清是在动还是卡死。
+    """
     tmp = dst + ".part"
-    log("  下载 %s" % url.split("?")[0].rsplit("/", 1)[-1])
+    name = url.split("?")[0].rsplit("/", 1)[-1]
+    log("  下载 %s" % name)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    _download_begin()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
+            if total:
+                log("  共 %.1f MB" % (total / 1048576))
             done = 0
-            last = 0
+            last_bytes = 0
+            last_log = time.time()
             while True:
-                chunk = r.read(1024 * 512)
+                if _DOWNLOAD_CANCEL.is_set():
+                    raise DownloadCancelled("用户取消下载")
+                chunk = r.read(512 * 1024)
                 if not chunk:
                     break
                 f.write(chunk)
                 done += len(chunk)
-                if done - last >= 64 * 1024 * 1024 or (total and done == total):
-                    last = done
+                now = time.time()
+                if now - last_log >= 3.0:
+                    speed = (done - last_bytes) / max(0.05, now - last_log)
                     if total:
-                        log("  %.0f%%（%.1f/%.1f MB）" % (done * 100.0 / total,
-                                                        done / 1048576, total / 1048576))
+                        left = max(0, total - done)
+                        log("  %.0f%%（%.1f/%.1f MB，%s，剩约 %s）" % (
+                            done * 100.0 / total, done / 1048576, total / 1048576,
+                            _fmt_speed(speed), _fmt_remain(left / max(1.0, speed))))
                     else:
-                        log("  %.1f MB" % (done / 1048576))
+                        log("  %.1f MB（%s）" % (done / 1048576, _fmt_speed(speed)))
+                    last_log = now
+                    last_bytes = done
+            if total and done < total:
+                raise RuntimeError("下载不完整：%.1f/%.1f MB（连接中断）"
+                                   % (done / 1048576, total / 1048576))
         os.replace(tmp, dst)
-    except Exception:
+        log("  完成 %s（%.1f MB）" % (name, os.path.getsize(dst) / 1048576))
+    except BaseException:
+        # 取消/失败/换源都要把半截文件清掉，别把磁盘占成"不完整模型"
         try:
             os.remove(tmp)
         except OSError:
             pass
         raise
+    finally:
+        _download_end()
 
 
 def hymt3_path():
@@ -2761,6 +2875,8 @@ def ensure_hymt3(log=print):
                 _download_file(url, p, log, timeout=120)
                 log("混元MT3 模型下载完成（%.2f GB）" % (os.path.getsize(p) / 1073741824))
                 return p
+            except DownloadCancelled:
+                raise
             except Exception as e:
                 last = e
                 log("该下载源失败（%s），尝试下一个源…" % e)
@@ -2796,6 +2912,8 @@ def ensure_qwen_asr(key, log=print):
                 _download_file(url, dst, log, timeout=180)
                 ok = True
                 break
+            except DownloadCancelled:
+                raise
             except Exception as e:
                 log("下载源失败（%s），换下一个…" % e)
         if not ok:
@@ -4513,6 +4631,8 @@ def uninstall_model(entry, log=print, cfg=None):
 
     返回释放的字节数。
     """
+    # 先量体积：取消下载会把 .part 清掉，取消之后再量就不准了
+    targets = []
     freed = 0
     for p in entry.get("delete") or []:
         if not p or not os.path.exists(p):
@@ -4520,8 +4640,20 @@ def uninstall_model(entry, log=print, cfg=None):
         if not any(_inside(p, root) for root in DELETE_ROOTS):
             log("跳过程序目录外的文件：%s（只取消登记，不删除）" % p)
             continue
+        targets.append(p)
         freed += _path_size(p)
-        _remove_path(p)
+
+    # 正在下载就先取消并等它松手：.part 文件被占用时删不动，硬删只会留下垃圾
+    if download_active():
+        log("检测到正在下载，先取消…")
+        cancel_downloads()
+        if not wait_downloads(10.0):
+            log("下载线程没能在 10 秒内停下，可能还有文件被占用。")
+
+    failed = []
+    for p in targets:
+        if not _remove_path(p):
+            failed.append(p)
     # 目录还留着（比如删到一半被占用）就顺手清掉里面的 .part 半截文件，
     # 别让“卸载过的模型”还占着几个 GB；只在模型自己的目录里动手，不碰别处
     for p in entry.get("paths") or []:
@@ -4542,6 +4674,9 @@ def uninstall_model(entry, log=print, cfg=None):
         drop_custom_model(entry.get("custom_id") or entry["id"], cfg)
     else:
         set_model_removed(entry["id"], True)
+    if failed:
+        log("以下文件没删掉（可能仍被占用，可稍后重试）：%s"
+            % "，".join(os.path.basename(x) for x in failed))
     return freed
 
 
@@ -5969,6 +6104,27 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
     tk.Label(head, text="模型管理", font=("Microsoft YaHei UI", 12, "bold")).pack(side="left")
     total_var = tk.StringVar(value="")
     tk.Label(head, textvariable=total_var, fg="#555").pack(side="right")
+
+    def do_cancel_download():
+        if download_active():
+            cancel_downloads()
+            log("已请求取消下载，正在停止…")
+        else:
+            log("当前没有正在下载的模型。")
+
+    cancel_btn = ttk.Button(head, text="取消下载", width=10,
+                            command=do_cancel_download, state="disabled")
+    cancel_btn.pack(side="right", padx=(0, 12))
+
+    def _poll_cancel_btn():
+        # 有下载在跑才让点，避免误以为能取消别的操作
+        try:
+            cancel_btn.configure(state="normal" if download_active() else "disabled")
+            win.after(800, _poll_cancel_btn)
+        except Exception:
+            pass
+
+    win.after(800, _poll_cancel_btn)
     tk.Label(win, anchor="w", fg="#666",
              text="识别模型、翻译模型都在这里装和卸；下载进度看主窗口日志。"
                   "「已卸载」的模型不会被后台偷偷下载回来。").pack(fill="x", padx=14)
@@ -6149,6 +6305,8 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
                     try:
                         install_model(entry, log)
                         log("「%s」安装完成。" % entry["label"])
+                    except DownloadCancelled:
+                        log("已取消「%s」的下载，半截文件已清除。" % entry["label"])
                     except Exception as e:
                         log("「%s」安装失败：%s" % (entry["label"], e))
                     finally:
@@ -6158,8 +6316,12 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
                         except Exception:
                             pass
                 threading.Thread(target=work, daemon=True).start()
-            add_btn("下载安装", do_install, width=9,
-                    state="disabled" if entry["id"] in busy else "normal")
+            if entry["id"] in busy:
+                add_btn("取消", lambda: (cancel_downloads(),
+                                         log("已请求取消「%s」的下载…" % entry["label"])),
+                        width=6)
+            else:
+                add_btn("下载安装", do_install, width=9)
 
         if entry.get("custom") and not ready and entry.get("install") is None:
             def do_relocate():
@@ -6420,6 +6582,8 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
                     try:
                         download_whisper_model(ent, log)
                         log("「%s」下载完成。" % name)
+                    except DownloadCancelled:
+                        log("已取消「%s」的下载，半截文件已清除。" % name)
                     except Exception as e:
                         log("「%s」下载失败：%s" % (name, e))
                     finally:
@@ -6457,6 +6621,8 @@ def open_model_manager(parent, cfg, log, on_change=None, before_uninstall=None,
                     try:
                         download_gguf_model(ent, log)
                         log("「%s」下载完成。" % name)
+                    except DownloadCancelled:
+                        log("已取消「%s」的下载，半截文件已清除。" % name)
                     except Exception as e:
                         log("「%s」下载失败：%s" % (name, e))
                     finally:
