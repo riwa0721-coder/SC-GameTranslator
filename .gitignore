@@ -1,0 +1,30 @@
+# ---- 本地运行时数据（不进仓库）----
+# config.json 里有 API Key 和录音设备 id，提交上去等于公开密钥
+config.json
+appdata/
+.hfhome/
+models/
+libs/
+.torch-cpu-backup/
+
+# ---- 发布与签名材料 ----
+dist/
+tools/release/out/
+tools/release/.tmp-test/
+# 私钥泄露 = 别人可以冒用你的名字签名，永远别提交
+*.pfx
+*.password.txt
+*.p7s
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.vs/
+*.log
+Thumbs.db
+desktop.ini
