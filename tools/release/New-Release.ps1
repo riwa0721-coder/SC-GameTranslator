@@ -8,7 +8,7 @@
     以后新增文件忘了加进来，最坏也只是漏发，而不会把密钥一起发出去。
 
     产物（默认在 dist/ 下）：
-      * game-voice-translator-<版本>.zip   源码包，用户解压后先跑「安装依赖.bat」
+      * game-voice-translator-<版本>.zip   源码包，用户解压后双击「启动.bat」即可（首次运行自动装依赖）
       * SHA256SUMS.txt                     各产物的 SHA-256
       * 若给了 -Pfx：额外生成 .zip.p7s、SHA256SUMS.txt.p7s
 
@@ -74,7 +74,6 @@ if (-not $appVersion) {
 $includeFiles = @(
     'game_speech_translate.pyw'
     '启动.bat'
-    '安装依赖.bat'
     'README.md'
     'LICENSE'
     'CONTRIBUTING.md'

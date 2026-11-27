@@ -42,16 +42,23 @@
    # 输出与 SHA256SUMS.txt 里对应那行逐位比对
    ```
 3. 解压到**不含中文和空格**的路径，例如 `D:\Tools\game-voice-translator`
-4. 双击 **`安装依赖.bat`**（首次约 600MB，装进 `libs\`，不动全局 Python 环境）
-5. 双击 **`启动.bat`**；首次启动会自动下载识别模型
+4. 双击 **`启动.bat`** —— 首次运行会**自动安装依赖**（约 600MB，装进 `libs\`，不动系统 Python 环境），装完直接启动；模型也会在首次使用时自动下载
+
+> 只有一个启动入口，没有第二步。想强制重装依赖：`启动.bat --reinstall`。
 
 ### 方式二：从源码（推荐给开发者）
 
 ```bat
-git clone <仓库地址> game-voice-translator
-cd game-voice-translator
+git clone https://github.com/riwa0721-coder/Translator.git
+cd Translator
+启动.bat
+```
+
+想自己掌控依赖（例如用 CUDA 版 torch）就先手动装，`启动.bat` 检测到 `libs\` 齐全后不会重复安装：
+
+```bat
 python -m pip install -r requirements.txt --target libs
-python -m pip install torch --index-url https://download.pytorch.org/whl/cpu --target libs
+python -m pip install torch --index-url https://download.pytorch.org/whl/cu132 --target libs
 启动.bat
 ```
 
@@ -97,8 +104,7 @@ CPU 版 torch 就能跑通，只是 `small` 以上模型在 CPU 上会跟不上�
 ```
 game-voice-translator/
 ├─ game_speech_translate.pyw   主程序（单文件，约 1 万行）
-├─ 启动.bat                    启动器（自动找 Python）
-├─ 安装依赖.bat                把依赖装进 libs\
+├─ 启动.bat                    启动器（找 Python、首次自动装依赖、启动）
 ├─ config.example.json         配置样例
 ├─ requirements.txt            依赖清单（torch 单独装，见上）
 ├─ 使用说明.md                 完整手册
