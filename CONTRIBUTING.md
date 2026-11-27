@@ -5,9 +5,9 @@
 ## 环境准备
 
 1. Windows 10/11 x64 + Python 3.10 以上（开发用 3.13 验证）
-2. 双击 `启动.bat`，首次会自动装依赖；想自己掌控（比如 CUDA 版 torch）就手动：
+2. 双击 `启动.bat`，首次会自动装依赖（默认走国内镜像）；想自己掌控（比如 CUDA 版 torch）就手动：
    ```bat
-   python -m pip install -r requirements.txt --target libs
+   python -m pip install -r requirements.txt --target libs -i https://pypi.tuna.tsinghua.edu.cn/simple
    python -m pip install torch --index-url https://download.pytorch.org/whl/cu132 --target libs
    ```
 3. `python SC-GameTranslator.pyw` 直接跑（`.pyw` 后缀用 `pythonw` 启动就没有控制台窗口）

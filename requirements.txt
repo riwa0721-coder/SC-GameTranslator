@@ -1,6 +1,6 @@
 # 运行时依赖。安装到 libs/ 目录（程序启动时会把 libs/ 加进 sys.path）：
-#   python -m pip install -r requirements.txt --target libs
-# 或者直接双击「安装依赖.bat」。
+#   python -m pip install -r requirements.txt --target libs -i https://pypi.tuna.tsinghua.edu.cn/simple
+# 或者直接双击「启动.bat」，它会在首次运行时自动安装（并优先使用国内镜像）。
 #
 # 这里不写 torch：CPU 版和 CUDA 版要装不同发行包，见下面的说明和 README。
 #   CPU：python -m pip install torch --index-url https://download.pytorch.org/whl/cpu --target libs

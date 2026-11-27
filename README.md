@@ -42,9 +42,12 @@
    # 输出与 SHA256SUMS.txt 里对应那行逐位比对
    ```
 3. 解压到**不含中文和空格**的路径，例如 `D:\Tools\SC-GameTranslator`
-4. 双击 **`启动.bat`** —— 首次运行会**自动安装依赖**（约 600MB，装进 `libs\`，不动系统 Python 环境），装完直接启动；模型也会在首次使用时自动下载
+4. 双击 **`启动.bat`** —— 首次运行会**自动安装依赖**（下载约 400MB，解压后约 1.2GB，装进 `libs\`，不动系统 Python 环境），**默认走清华/阿里云镜像**，装完直接启动；模型也会在首次使用时自动下载
 
-> 只有一个启动入口，没有第二步。想强制重装依赖：`启动.bat --reinstall`。
+> 只有一个启动入口，没有第二步。
+> - 装不动或想指定源：`启动.bat --mirror=你的源`（也支持 `--mirror URL` 写法）
+> - 强制重装依赖：`启动.bat --reinstall`
+> - torch 是可选组件（下载约 105MB / 解压约 500MB）：装不上不影响 whisper 识别与本地/GGUF 翻译，只影响 Qwen3-ASR 本地模型
 
 ### 方式二：从源码（推荐给开发者）
 
@@ -57,7 +60,7 @@ cd Translator
 想自己掌控依赖（例如用 CUDA 版 torch）就先手动装，`启动.bat` 检测到 `libs\` 齐全后不会重复安装：
 
 ```bat
-python -m pip install -r requirements.txt --target libs
+python -m pip install -r requirements.txt --target libs -i https://pypi.tuna.tsinghua.edu.cn/simple
 python -m pip install torch --index-url https://download.pytorch.org/whl/cu132 --target libs
 启动.bat
 ```
@@ -76,6 +79,7 @@ CPU 版 torch 就能跑通，只是 `small` 以上模型在 CPU 上会跟不上�
    ```bat
    python SC-GameTranslator.pyw --install-gpu-runtime
    ```
+   > 这个包在 GitHub Releases 上，国内可能很慢或连不上。连不上就先只用 CPU：识别与翻译都能跑，只是延迟高；或者挂代理后再执行上面这条命令。
 3. 主界面「运算方式」选「自动」或「仅显卡」；要细调去「设置… → 工具 → 算力分配…」
 
 没有 CUDA 运行库时程序会自动退回 CPU，并在日志里写明原因，不会崩。
