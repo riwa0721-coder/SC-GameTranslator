@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""游戏语音实时翻译（离线可用）
+"""SC-GameTranslator · 游戏语音实时翻译（离线可用）
 
 流程：捕获游戏/语音聊天声音 → 英文语音识别 → 中文字幕 → 桌面悬浮窗显示
 
 用法：
     双击 启动.bat
-    或：python game_speech_translate.pyw
+    或：python SC-GameTranslator.pyw
     模型增删：「设置… → 工具」里的「模型管理…」（可装/卸识别模型、翻译模型，也能加自己的模型）
 屏幕取词：
     黄色取词框对准游戏文字，Ctrl+F12 取词；Ctrl+Shift+F12 全屏拉框。
@@ -14,15 +14,15 @@
     「识别模型」可选「云端识别 Qwen3-ASR-Flash」，点「设置… → 云端接口 → 填写识别接口…」填地址/模型/Key；
     识别和翻译两条链路可以自由组合（云端识别 + 本地/云端翻译都行）。
 自检：
-    python game_speech_translate.pyw --selftest        # 引擎与音频通道自检
-    python game_speech_translate.pyw --selftest-hymt3  # 混元MT3 本地翻译自检
-    python game_speech_translate.pyw --selftest-models # 模型清单/占用/翻译方式自检
-    python game_speech_translate.pyw --selftest-gpu    # 显卡/算力自检（CPU vs 显卡实测）
-    python game_speech_translate.pyw --install-gpu-runtime  # 下载显卡运行库（约 715MB）
-    python game_speech_translate.pyw --selftest-lid 1.wav 2.wav   # 语种识别自检
-    python game_speech_translate.pyw --selftest-ocr [图片]        # 屏幕取词 OCR 自检
-    python game_speech_translate.pyw --selftest-cloud-asr 1.wav   # 云端识别自检
-    python game_speech_translate.pyw --selftest-gui    # 界面自检
+    python SC-GameTranslator.pyw --selftest        # 引擎与音频通道自检
+    python SC-GameTranslator.pyw --selftest-hymt3  # 混元MT3 本地翻译自检
+    python SC-GameTranslator.pyw --selftest-models # 模型清单/占用/翻译方式自检
+    python SC-GameTranslator.pyw --selftest-gpu    # 显卡/算力自检（CPU vs 显卡实测）
+    python SC-GameTranslator.pyw --install-gpu-runtime  # 下载显卡运行库（约 715MB）
+    python SC-GameTranslator.pyw --selftest-lid 1.wav 2.wav   # 语种识别自检
+    python SC-GameTranslator.pyw --selftest-ocr [图片]        # 屏幕取词 OCR 自检
+    python SC-GameTranslator.pyw --selftest-cloud-asr 1.wav   # 云端识别自检
+    python SC-GameTranslator.pyw --selftest-gui    # 界面自检
 
 算力：
     主界面「运算方式」可选 自动 / 仅 CPU / 仅显卡 / CPU+显卡同时；
@@ -31,7 +31,7 @@
 """
 
 # 版本信息：发布脚本（tools/release/New-Release.ps1）会校验这里的版本号与发布标签一致
-APP_NAME = "游戏语音实时翻译"
+APP_NAME = "SC-GameTranslator"
 APP_VERSION = "0.1.0"
 
 import json
@@ -10372,7 +10372,7 @@ def _read_wav_16k(path):
 def selftest_lid(wavs=None):
     """语种识别自检：加载模型、测速，并对给定的 wav 抽查。
 
-    用法：python game_speech_translate.pyw --selftest-lid [a.wav b.wav ...]
+    用法：python SC-GameTranslator.pyw --selftest-lid [a.wav b.wav ...]
     """
     print("== 语种识别自检（VoxLingua107 ECAPA-TDNN）==")
     eng = Engine(load_config(), print)
@@ -10464,7 +10464,7 @@ def selftest_gui():
 def selftest_cloud_asr(path=None):
     """云端识别自检：用一段 wav 验证 Qwen3-ASR-Flash 接口。
 
-    用法：python game_speech_translate.pyw --selftest-cloud-asr 1.wav
+    用法：python SC-GameTranslator.pyw --selftest-cloud-asr 1.wav
     """
     print("== 云端语音识别自检（Qwen3-ASR-Flash）==")
     cfg = load_config()
@@ -10505,7 +10505,7 @@ def selftest_cloud_asr(path=None):
 def selftest_ocr(path=None):
     """屏幕取词自检：当前取词引擎 + 多语种行合并。
 
-    用法：python game_speech_translate.pyw --selftest-ocr [图片]
+    用法：python SC-GameTranslator.pyw --selftest-ocr [图片]
     不给图片时现场画一张英/中/日混排的图来测。
     """
     cfg = load_config()

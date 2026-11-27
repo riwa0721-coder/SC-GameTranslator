@@ -5,12 +5,12 @@ rem 想强制重装依赖：启动.bat --reinstall
 setlocal EnableExtensions
 cd /d "%~dp0"
 
-set "APP=%~dp0game_speech_translate.pyw"
+set "APP=%~dp0SC-GameTranslator.pyw"
 set "LIBS=%~dp0libs"
 set "REQ=%~dp0requirements.txt"
 
 if not exist "%APP%" (
-    echo [错误] 找不到 game_speech_translate.pyw
+    echo [错误] 找不到 SC-GameTranslator.pyw
     echo        请确认压缩包已完整解压，且本文件与程序在同一目录。
     pause
     exit /b 1

@@ -1,6 +1,6 @@
 # 参与贡献
 
-感谢愿意帮忙。这个项目是单文件 Python 程序（`game_speech_translate.pyw`），改起来门槛不高，但有几点先说清楚。
+感谢愿意帮忙。这个项目是单文件 Python 程序（`SC-GameTranslator.pyw`），改起来门槛不高，但有几点先说清楚。
 
 ## 环境准备
 
@@ -10,7 +10,7 @@
    python -m pip install -r requirements.txt --target libs
    python -m pip install torch --index-url https://download.pytorch.org/whl/cu132 --target libs
    ```
-3. `python game_speech_translate.pyw` 直接跑（`.pyw` 后缀用 `pythonw` 启动就没有控制台窗口）
+3. `python SC-GameTranslator.pyw` 直接跑（`.pyw` 后缀用 `pythonw` 启动就没有控制台窗口）
 
 `libs/`、`models/`、`appdata/`、`config.json` 都不进仓库，见 `.gitignore`。
 
@@ -18,9 +18,9 @@
 
 - **先跑一遍自检**，确认基线是绿的：
   ```bat
-  python game_speech_translate.pyw --selftest
-  python game_speech_translate.pyw --selftest-models
-  python game_speech_translate.pyw --selftest-gui
+  python SC-GameTranslator.pyw --selftest
+  python SC-GameTranslator.pyw --selftest-models
+  python SC-GameTranslator.pyw --selftest-gui
   ```
   更多自检项（显卡、OCR、语种识别、云端识别）见 `使用说明.md` 或文件头注释。
 - 全程序保持**单文件**，不要拆包成多个模块——用户是解压即用的，多文件会让发布变复杂。

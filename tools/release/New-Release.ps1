@@ -8,12 +8,12 @@
     以后新增文件忘了加进来，最坏也只是漏发，而不会把密钥一起发出去。
 
     产物（默认在 dist/ 下）：
-      * game-voice-translator-<版本>.zip   源码包，用户解压后双击「启动.bat」即可（首次运行自动装依赖）
+      * SC-GameTranslator-<版本>.zip   源码包，用户解压后双击「启动.bat」即可（首次运行自动装依赖）
       * SHA256SUMS.txt                     各产物的 SHA-256
       * 若给了 -Pfx：额外生成 .zip.p7s、SHA256SUMS.txt.p7s
 
 .PARAMETER Version
-    版本号，形如 0.1.0。会与 game_speech_translate.pyw 里的 APP_VERSION 比对，不一致则报错。
+    版本号，形如 0.1.0。会与 SC-GameTranslator.pyw 里的 APP_VERSION 比对，不一致则报错。
     加 -AllowVersionMismatch 可跳过比对。
 
 .PARAMETER OutDir
@@ -56,7 +56,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.\-]+)?$') {
     throw "版本号格式应为 0.1.0 / 1.2.3-beta.1 这类，收到：$Version"
 }
 
-$appFile = Join-Path $repoRoot 'game_speech_translate.pyw'
+$appFile = Join-Path $repoRoot 'SC-GameTranslator.pyw'
 $appVersion = $null
 if (Test-Path -LiteralPath $appFile) {
     $hit = Select-String -LiteralPath $appFile -Pattern '^APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -72,7 +72,7 @@ if (-not $appVersion) {
 # ---- 白名单 -----------------------------------------------------------------
 # 只发源码与小体积文档；大件（libs/models/appdata）由用户按 README 自行安装
 $includeFiles = @(
-    'game_speech_translate.pyw'
+    'SC-GameTranslator.pyw'
     '启动.bat'
     'README.md'
     'LICENSE'
@@ -99,7 +99,7 @@ $excludePatterns = @(
     '*.pyc'
 )
 
-$stageName = "game-voice-translator-$Version"
+$stageName = "SC-GameTranslator-$Version"
 $stageRoot = Join-Path $OutDir '.stage'
 $stageDir = Join-Path $stageRoot $stageName
 if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
@@ -147,7 +147,7 @@ if ($missing.Count -gt 0) {
 if ($copied -eq 0) { throw '白名单一个文件都没匹配到，检查 includeFiles 是否与仓库实际文件名一致。' }
 
 # ---- 打包 -------------------------------------------------------------------
-$zipName = "game-voice-translator-$Version.zip"
+$zipName = "SC-GameTranslator-$Version.zip"
 $zipPath = Join-Path $OutDir $zipName
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 

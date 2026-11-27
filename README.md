@@ -1,4 +1,4 @@
-# 游戏语音实时翻译（Translator）
+# SC-GameTranslator（游戏语音实时翻译）
 
 把游戏里的英文语音，实时变成中文字幕，浮在桌面上。
 
@@ -35,13 +35,13 @@
 
 ### 方式一：下载发布包（推荐给使用者）
 
-1. 到 **Releases** 下载 `game-voice-translator-<版本>.zip` 和 `SHA256SUMS.txt`
+1. 到 **Releases** 下载 `SC-GameTranslator-<版本>.zip` 和 `SHA256SUMS.txt`
 2. 校验完整性（建议做，尤其你不是从本仓库下载时）：
    ```powershell
-   Get-FileHash .\game-voice-translator-0.1.0.zip -Algorithm SHA256
+   Get-FileHash .\SC-GameTranslator-0.1.0.zip -Algorithm SHA256
    # 输出与 SHA256SUMS.txt 里对应那行逐位比对
    ```
-3. 解压到**不含中文和空格**的路径，例如 `D:\Tools\game-voice-translator`
+3. 解压到**不含中文和空格**的路径，例如 `D:\Tools\SC-GameTranslator`
 4. 双击 **`启动.bat`** —— 首次运行会**自动安装依赖**（约 600MB，装进 `libs\`，不动系统 Python 环境），装完直接启动；模型也会在首次使用时自动下载
 
 > 只有一个启动入口，没有第二步。想强制重装依赖：`启动.bat --reinstall`。
@@ -74,7 +74,7 @@ CPU 版 torch 就能跑通，只是 `small` 以上模型在 CPU 上会跟不上�
    ```
 2. 下载显卡运行库（约 715MB，装到 `tools\llama.cpp-cuda\`）：
    ```bat
-   python game_speech_translate.pyw --install-gpu-runtime
+   python SC-GameTranslator.pyw --install-gpu-runtime
    ```
 3. 主界面「运算方式」选「自动」或「仅显卡」；要细调去「设置… → 工具 → 算力分配…」
 
@@ -102,8 +102,8 @@ CPU 版 torch 就能跑通，只是 `small` 以上模型在 CPU 上会跟不上�
 ## 目录结构
 
 ```
-game-voice-translator/
-├─ game_speech_translate.pyw   主程序（单文件，约 1 万行）
+SC-GameTranslator/
+├─ SC-GameTranslator.pyw   主程序（单文件，约 1 万行）
 ├─ 启动.bat                    启动器（找 Python、首次自动装依赖、启动）
 ├─ config.example.json         配置样例
 ├─ requirements.txt            依赖清单（torch 单独装，见上）
@@ -125,13 +125,13 @@ game-voice-translator/
 改完代码或怀疑环境有问题时，按需跑：
 
 ```bat
-python game_speech_translate.pyw --selftest          :: 引擎与音频通道
-python game_speech_translate.pyw --selftest-models   :: 模型清单 / 占用 / 翻译方式
-python game_speech_translate.pyw --selftest-gui      :: 界面
-python game_speech_translate.pyw --selftest-gpu      :: 显卡算力实测
-python game_speech_translate.pyw --selftest-ocr [图片]
-python game_speech_translate.pyw --selftest-lid 1.wav 2.wav
-python game_speech_translate.pyw --selftest-cloud-asr 1.wav
+python SC-GameTranslator.pyw --selftest          :: 引擎与音频通道
+python SC-GameTranslator.pyw --selftest-models   :: 模型清单 / 占用 / 翻译方式
+python SC-GameTranslator.pyw --selftest-gui      :: 界面
+python SC-GameTranslator.pyw --selftest-gpu      :: 显卡算力实测
+python SC-GameTranslator.pyw --selftest-ocr [图片]
+python SC-GameTranslator.pyw --selftest-lid 1.wav 2.wav
+python SC-GameTranslator.pyw --selftest-cloud-asr 1.wav
 ```
 
 ## 隐私
