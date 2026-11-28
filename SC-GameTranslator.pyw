@@ -39,7 +39,7 @@
 
 # 版本信息：发布新版本时同步更新这里的版本号
 APP_NAME = "SC-GameTranslator"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 
 import json
 import hashlib
