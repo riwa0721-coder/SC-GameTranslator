@@ -52,6 +52,8 @@
 > - **Python 必须是 3.12 – 3.14**：3.15 上 `onnxruntime==1.32.0` 还没有对应轮子（faster-whisper 也依赖它），pip 会报
 >   `Could not find a version that satisfies the requirement onnxruntime==1.32.0`，换镜像也没用。启动器会优先挑 3.12 – 3.14
 >   的已装版本；只有 3.15 时会直接给出提示，装一个 `winget install -e --id Python.Python.3.13` 再双击即可
+> - 装模型报证书错误（`SSL: CERTIFICATE_VERIFY_FAILED`）：程序会先用 certifi + Windows 系统证书库校验，仍失败就临时跳过校验把模型下完；
+>   想严格校验就把代理根证书设到 `SC_CA_BUNDLE`（详见 [使用说明.md](使用说明.md)）
 > - torch 是可选组件（下载约 105MB / 解压约 500MB）：装不上不影响 whisper 识别与本地/GGUF 翻译，只影响 Qwen3-ASR 本地模型
 > - **模型下载可以中途取消**：「设置… → 工具 → 模型管理…」右上角有「取消下载」，取消即清掉 `.part` 半截文件；点「卸载」也会先自动取消再删。日志里带速度与剩余时间，60 秒无数据自动换源。
 

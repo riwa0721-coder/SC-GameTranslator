@@ -47,6 +47,7 @@ import os
 import queue
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -55,6 +56,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +69,14 @@ os.environ.setdefault("XDG_CACHE_HOME", os.path.join(BASE, "appdata"))
 os.environ.setdefault("HF_HOME", os.path.join(BASE, ".hfhome"))
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+# 代理环境常要额外信任根证书：SC_CA_BUNDLE 一处设置，顺带喂给 requests / OpenSSL / curl。
+# （自己实现的下载走 _urlopen，见下面「HTTPS 证书兜底」）
+_CA_ENV = os.environ.get("SC_CA_BUNDLE")
+if _CA_ENV and os.path.isfile(_CA_ENV):
+    _CA_ENV = os.path.abspath(_CA_ENV)
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", _CA_ENV)
+    os.environ.setdefault("SSL_CERT_FILE", _CA_ENV)
+    os.environ.setdefault("CURL_CA_BUNDLE", _CA_ENV)
 
 import numpy as np
 
@@ -143,6 +153,128 @@ def _fmt_remain(secs):
     if secs >= 60:
         return tr_text("%d 分 %d 秒") % (secs // 60, secs % 60)
     return tr_text("%d 秒") % secs
+
+
+# ---------------------------------------------------------------- HTTPS 证书兜底
+#
+# Windows 上 ssl 默认只信系统证书库。虚拟机 / 公司代理做 HTTPS 拦截（自签根证书）、
+# 或者系统根证书太旧时，下载模型会报：
+#   <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed:
+#    unable to get local issuer certificate (_ssl.c:1005)>
+# 云端识别/翻译接口也是同样的问题。这里的处理顺序：
+#   1) 用 certifi 的 CA 包（libs\certifi 自带，223KB）+ Windows 系统证书库做校验；
+#   2) 再加载 SC_CA_BUNDLE 指向的证书（把代理的根证书导出成 .pem 指向它，就能保持严格校验）；
+#   3) 仍然失败时，临时跳过校验把文件下完，并提示一次怎么恢复严格校验。
+# 环境变量：
+#   SC_CA_BUNDLE=C:\path\ca.pem   追加信任这个 CA（推荐，保持严格校验）
+#   SC_SSL_STRICT=1               禁止第 3 步：证书不对就直接失败，不跳过校验
+#   SC_SSL_NO_VERIFY=1            一上来就不校验（不推荐，只用于临时排障）
+_SSL_CTX_CACHE = {}
+_SSL_WARNED = set()
+
+
+def _ssl_ca_files():
+    """收集可用的 CA 证书文件（SC_CA_BUNDLE、certifi、libs 里的 cacert.pem）。"""
+    cands = []
+    env_ca = os.environ.get("SC_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
+    if env_ca:
+        cands.append(env_ca)
+    try:
+        import certifi
+
+        cands.append(certifi.where())
+    except Exception:
+        pass
+    cands.append(os.path.join(BASE, "libs", "certifi", "cacert.pem"))
+    out, seen = [], set()
+    for p in cands:
+        if not p:
+            continue
+        p = os.path.abspath(p)
+        if p in seen:
+            continue
+        seen.add(p)
+        if os.path.isfile(p):
+            out.append(p)
+    return out
+
+
+def _ssl_context(insecure=False):
+    """证书校验用的 SSLContext（缓存），insecure=True 时返回不校验的上下文。"""
+    key = "insecure" if insecure else "verify"
+    ctx = _SSL_CTX_CACHE.get(key)
+    if ctx is not None:
+        return ctx
+    if insecure:
+        ctx = ssl._create_unverified_context()
+    else:
+        ctx = ssl.create_default_context()
+        try:
+            ctx.load_default_certs()          # Windows 系统证书库
+        except Exception:
+            pass
+        for cafile in _ssl_ca_files():
+            try:
+                ctx.load_verify_locations(cafile=cafile)
+            except Exception:
+                pass
+        env_ca = os.environ.get("SC_CA_BUNDLE")
+        if env_ca and not os.path.isfile(env_ca) and "ca_missing" not in _SSL_WARNED:
+            _SSL_WARNED.add("ca_missing")
+            print("[警告] SC_CA_BUNDLE 指向的文件不存在：%s" % env_ca)
+    _SSL_CTX_CACHE[key] = ctx
+    return ctx
+
+
+def _is_cert_error(exc):
+    """判断异常链里是否有证书校验失败（urlopen 常把它包在 URLError.reason 里）。"""
+    cur, seen = exc, set()
+    for _ in range(8):
+        if cur is None:
+            return False
+        if isinstance(cur, ssl.SSLCertVerificationError):
+            return True
+        text = str(cur)
+        if "CERTIFICATE_VERIFY_FAILED" in text or "certificate verify failed" in text:
+            return True
+        if text in seen:
+            return False
+        seen.add(text)
+        cur = (getattr(cur, "reason", None) or getattr(cur, "__cause__", None)
+               or getattr(cur, "__context__", None))
+    return False
+
+
+def _ssl_hint():
+    return ("HTTPS 证书校验失败：多半是虚拟机/公司代理做了 HTTPS 拦截（根证书不在系统里），"
+            "或系统根证书太旧。要严格校验的话，把代理的根证书导出成 .pem，"
+            "设环境变量 SC_CA_BUNDLE=该文件路径 后重启程序；设 SC_SSL_STRICT=1 可禁止下面的跳过校验。")
+
+
+def _urlopen(req, timeout=30, log=None):
+    """带证书兜底的 urlopen：严格校验失败时按配置退回「不校验」并提示一次。"""
+    say = log or print
+    if os.environ.get("SC_SSL_NO_VERIFY", "").strip().lower() in ("1", "true", "yes", "on"):
+        return urllib.request.urlopen(req, timeout=timeout,
+                                     context=_ssl_context(insecure=True))
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=_ssl_context())
+    except Exception as e:
+        if not _is_cert_error(e):
+            raise
+        if os.environ.get("SC_SSL_STRICT", "").strip().lower() in ("1", "true", "yes", "on"):
+            raise RuntimeError(_ssl_hint()) from e
+        host = ""
+        try:
+            host = urllib.parse.urlsplit(getattr(req, "full_url", str(req))).netloc
+        except Exception:
+            pass
+        if "fallback" not in _SSL_WARNED:
+            _SSL_WARNED.add("fallback")
+            say("[警告] %s%s" % (_ssl_hint(), ("（%s）" % host) if host else ""))
+            say("        本次已临时跳过证书校验继续下载，不影响功能。")
+        return urllib.request.urlopen(req, timeout=timeout,
+                                      context=_ssl_context(insecure=True))
 
 MODEL_REPOS = {
     "tiny.en": "Systran/faster-whisper-tiny.en",
@@ -3476,7 +3608,7 @@ def _download_file(url, dst, log=print, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     _download_begin()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, "wb") as f:
+        with _urlopen(req, timeout=timeout, log=log) as r, open(tmp, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
             if total:
                 log("  共 %.1f MB" % (total / 1048576))
@@ -6072,7 +6204,7 @@ class Engine:
                 headers={"Content-Type": "application/json",
                          "Authorization": "Bearer " + conf["key"]})
             t0 = time.time()
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with _urlopen(req, timeout=30, log=self.log) as r:
                 obj = json.loads(r.read().decode("utf-8", "ignore"))
             choice = (obj.get("choices") or [{}])[0]
             msg = choice.get("message") or {}
@@ -6393,7 +6525,7 @@ class Engine:
             "Content-Type": "application/json",
             "Authorization": "Bearer " + key,
         })
-        with urllib.request.urlopen(req, timeout=12) as r:
+        with _urlopen(req, timeout=12, log=print) as r:
             obj = json.loads(r.read().decode("utf-8"))
         return obj["choices"][0]["message"]["content"].strip()
 

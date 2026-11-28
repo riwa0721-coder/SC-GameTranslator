@@ -20,6 +20,9 @@ psutil==7.2.2
 soundcard==0.4.6
 sentencepiece==0.2.3
 
+# HTTPS 证书兜底（下载模型、调云端接口时用；缺了会自动退回 Windows 系统证书库）
+certifi==2026.11.20
+
 # 语音识别
 ctranslate2==4.9.1
 faster-whisper==1.2.1
