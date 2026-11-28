@@ -25,7 +25,7 @@
 | 项 | 要求 |
 |---|---|
 | 系统 | Windows 10 / 11（x64） |
-| Python | 3.10 及以上（开发验证于 3.13） |
+| Python | 3.12 – 3.14（推荐 3.13；3.15 暂不可用，见下） |
 | 内存 | 8GB 起；`small` 模型运行时约 1GB |
 | 磁盘 | 依赖约 1GB + 模型 0.1~1GB / 个 |
 | 显卡（可选） | NVIDIA；需另下 CUDA 运行库（约 715MB） |
@@ -48,6 +48,10 @@
 > 只有一个启动入口，没有第二步。
 > - 装不动或想指定源：`启动.bat --mirror=你的源`（也支持 `--mirror URL` 写法）
 > - 强制重装依赖：`启动.bat --reinstall`
+> - 只看环境不动手：`启动.bat --check`（打印当前 Python 版本、`libs\` 是否就绪，不安装不启动）
+> - **Python 必须是 3.12 – 3.14**：3.15 上 `onnxruntime==1.32.0` 还没有对应轮子（faster-whisper 也依赖它），pip 会报
+>   `Could not find a version that satisfies the requirement onnxruntime==1.32.0`，换镜像也没用。启动器会优先挑 3.12 – 3.14
+>   的已装版本；只有 3.15 时会直接给出提示，装一个 `winget install -e --id Python.Python.3.13` 再双击即可
 > - torch 是可选组件（下载约 105MB / 解压约 500MB）：装不上不影响 whisper 识别与本地/GGUF 翻译，只影响 Qwen3-ASR 本地模型
 > - **模型下载可以中途取消**：「设置… → 工具 → 模型管理…」右上角有「取消下载」，取消即清掉 `.part` 半截文件；点「卸载」也会先自动取消再删。日志里带速度与剩余时间，60 秒无数据自动换源。
 

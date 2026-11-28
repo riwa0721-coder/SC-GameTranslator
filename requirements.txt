@@ -2,6 +2,14 @@
 #   python -m pip install -r requirements.txt --target libs -i https://pypi.tuna.tsinghua.edu.cn/simple
 # 或者直接双击「启动.bat」，它会在首次运行时自动安装（并优先使用国内镜像）。
 #
+# 【Python 版本】只支持 3.12 – 3.14（推荐 3.13）：
+#   - 3.11 及更低：numpy 2.5.5 / av 19 要求 3.12+，装不上；
+#   - 3.15 及更高：onnxruntime 1.32.0 只发布到 cp314 的轮子，而 faster-whisper、minisbd
+#     （argostranslate 用）都依赖它，所以 pip 一定会报
+#       ERROR: Could not find a version that satisfies the requirement onnxruntime==1.32.0
+#     这不是镜像的问题，换源也没用；装一个 Python 3.13 即可
+#     （启动.bat 会自动挑 3.12 – 3.14 的解释器，并重装 libs\）。
+#
 # 这里不写 torch：CPU 版和 CUDA 版要装不同发行包，见下面的说明和 README。
 #   CPU：python -m pip install torch --index-url https://download.pytorch.org/whl/cpu --target libs
 #   GPU：python -m pip install torch --index-url https://download.pytorch.org/whl/cu132 --target libs
@@ -26,5 +34,6 @@ safetensors==0.8.0
 tokenizers==0.23.3
 huggingface_hub==2.4.0
 
-# PP-OCR 屏幕取词
+# PP-OCR 屏幕取词 + VoxLingua 语种识别（faster-whisper 的 VAD 也依赖它）
+# 注意：1.32.0 只提供到 Python 3.14 的轮子，3.15 装不上，见文件开头的说明。
 onnxruntime==1.32.0
